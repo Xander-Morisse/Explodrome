@@ -44,6 +44,10 @@ def parse_id(value: str) -> tuple[str, ...] | None:
     return tuple(part for part in match.groups() if part) if match else None
 
 
+def song_id(recording: str, group: str) -> str:
+    return f"mb-so-{recording}-{group}"
+
+
 def match_key(title: str, artist: str) -> tuple[str, str]:
     """Equal for two spellings of the same song or album."""
     return _plain(title), _plain(artist)
@@ -271,7 +275,7 @@ class MusicBrainz:
     def _song(self, recording: dict, release: dict, place: dict | None = None) -> dict:
         group = release["release-group"]
         song = {
-            "id": f"mb-so-{recording['id']}-{group['id']}",
+            "id": song_id(recording["id"], group["id"]),
             "parent": f"mb-al-{group['id']}",
             "isDir": False,
             "title": recording["title"],

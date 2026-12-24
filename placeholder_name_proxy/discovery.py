@@ -11,12 +11,14 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import native, subsonic
-from .musicbrainz import MusicBrainz, MusicBrainzError, NotFound, match_key, parse_id
+from .downloads import Downloads
+from .musicbrainz import MusicBrainz, MusicBrainzError, NotFound, match_key, parse_id, song_id
 from .upstream import Upstream, edited
 
 log = logging.getLogger("placeholder_name.discovery")
 
-NOT_YET = "This song is not on the server, and downloading does not work yet"
+NOT_OWNED = "This only works for music in your library"
+NO_DOWNLOADS = "This song is not in your library, and slskd is not set up"
 # Songs first: when time runs out, what was already found is still shown.
 ORDER = ("song", "album", "artist")
 # Navidrome's web page puts the kind of cover in front of the ID, and sometimes a hash behind it.
@@ -48,6 +50,7 @@ class Discovery:
         min_letters: int,
         seconds: float,
         limits: dict[str, int],
+        downloads: Downloads | None = None,
     ):
         self._musicbrainz = musicbrainz
         self._upstream = upstream
@@ -55,6 +58,7 @@ class Discovery:
         self._min_letters = min_letters
         self._seconds = seconds
         self._limits = limits
+        self._downloads = downloads
         self._running: dict[str, tuple[str, anyio.CancelScope]] = {}
 
     async def answer(self, request: Request, endpoint: str) -> Response | None:
@@ -72,6 +76,8 @@ class Discovery:
             return subsonic.failed(fmt, 40, "Wrong username or password")
         if endpoint in EMPTY:
             return subsonic.ok(fmt, **EMPTY[endpoint])
+        if endpoint in {"stream", "download"} and ids[0][0] == "so":
+            return await self._play(request, fmt, *ids[0][1:])
         try:
             with anyio.fail_after(self._seconds):
                 return await self._item(endpoint, fmt, params, ids[0])
@@ -82,12 +88,26 @@ class Discovery:
             log.warning("MusicBrainz did not answer %s: %s", endpoint, reason)
             return subsonic.failed(fmt, 0, "MusicBrainz did not answer")
 
+    async def _play(self, request: Request, fmt: str, recording: str, group: str) -> Response:
+        if self._downloads is None:
+            return subsonic.failed(fmt, 70, NO_DOWNLOADS)
+        return await self._downloads.play(
+            request,
+            fmt,
+            song_id(recording, group),
+            lambda: self._musicbrainz.song(recording, group),
+            lambda: self._musicbrainz.cover(group, 500),
+        )
+
     async def _item(
         self, endpoint: str, fmt: str, params: dict[str, str], item: tuple[str, ...]
     ) -> Response:
         match endpoint, item:
             case "getSong", ("so", recording, group):
-                return subsonic.ok(fmt, song=await self._musicbrainz.song(recording, group))
+                song = await self._musicbrainz.song(recording, group)
+                if self._downloads:
+                    song = song | self._downloads.details(song["id"])
+                return subsonic.ok(fmt, song=song)
             case "getAlbum", ("al", group):
                 return subsonic.ok(fmt, album=await self._musicbrainz.album(group))
             case "getArtist", ("ar", artist):
@@ -99,8 +119,8 @@ class Discovery:
                     return subsonic.failed(fmt, 70, "There is no cover")
                 headers = {"cache-control": "private, max-age=86400"}
                 return Response(cover[0], media_type=cover[1], headers=headers)
-        # Playing, liking and playlists need the file. Navidrome must never see these IDs.
-        return subsonic.failed(fmt, 70, NOT_YET)
+        # Liking and playlists need a song that Navidrome has. Navidrome must never see these IDs.
+        return subsonic.failed(fmt, 70, NOT_OWNED)
 
     async def answer_native(self, request: Request, kind: str, item_id: str) -> Response | None:
         """The same for Navidrome's own API, which its web page uses."""

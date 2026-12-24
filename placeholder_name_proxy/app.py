@@ -11,15 +11,18 @@ from starlette.routing import Route
 
 from .config import Settings
 from .discovery import Discovery
+from .downloads import Downloads
+from .matching import Wishes
 from .musicbrainz import MusicBrainz
 from .native import target_of
+from .slskd import Slskd
 from .subsonic import endpoint_of
 from .upstream import Upstream
 from .wait_test import WaitTest
 
 log = logging.getLogger("placeholder_name")
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
@@ -36,7 +39,7 @@ def create_app(settings: Settings) -> Starlette:
                 settings.wait_test_reset_seconds,
             )
         )
-    musicbrainz = None
+    musicbrainz = slskd = downloads = None
     if settings.musicbrainz != "off":
         contact = settings.musicbrainz_contact.strip()
         musicbrainz = MusicBrainz(
@@ -48,6 +51,9 @@ def create_app(settings: Settings) -> Starlette:
             settings.musicbrainz_cache_hours,
             settings.album_types,
         )
+        if settings.slskd_url:
+            slskd = Slskd(settings.slskd_url, settings.slskd_api_key, settings.slskd_search_seconds)
+            downloads = _downloads(settings, slskd)
         limits = {
             "song": settings.musicbrainz_songs,
             "album": settings.musicbrainz_albums,
@@ -61,6 +67,7 @@ def create_app(settings: Settings) -> Starlette:
                 settings.musicbrainz_min_letters,
                 settings.musicbrainz_timeout_seconds,
                 limits,
+                downloads,
             )
         )
 
@@ -87,8 +94,15 @@ def create_app(settings: Settings) -> Starlette:
             log.info("MusicBrainz asks for contact details: please set MUSICBRAINZ_CONTACT")
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(upstream.report_connection)
+            if slskd and downloads:
+                downloads.check_folders()
+                tasks.start_soon(slskd.report_connection)
+                tasks.start_soon(downloads.delete_old_songs)
             yield
             tasks.cancel_scope.cancel()
+        if slskd and downloads:
+            await downloads.close()
+            await slskd.close()
         await upstream.close()
         if musicbrainz:
             await musicbrainz.close()
@@ -99,4 +113,26 @@ def create_app(settings: Settings) -> Starlette:
             Route("/{path:path}", handle, methods=METHODS),
         ],
         lifespan=lifespan,
+    )
+
+
+def _downloads(settings: Settings, slskd: Slskd) -> Downloads:
+    wishes = Wishes(
+        settings.formats,
+        settings.slskd_min_mp3_kbps,
+        settings.slskd_max_megabytes,
+        settings.slskd_prefer_hi_res,
+        settings.slskd_length_tolerance_seconds,
+        settings.avoid_words,
+    )
+    return Downloads(
+        slskd,
+        settings.songs_folder,
+        settings.slskd_folder,
+        wishes,
+        settings.slskd_tries,
+        settings.slskd_stall_seconds,
+        settings.slskd_timeout_seconds,
+        settings.slskd_downloads_at_once,
+        settings.delete_after_days,
     )

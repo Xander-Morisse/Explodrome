@@ -1,5 +1,6 @@
 """All settings. Each one is an environment variable with the same name in capitals."""
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, field_validator
@@ -25,6 +26,23 @@ class Settings(BaseSettings):
     musicbrainz_url: str = "https://musicbrainz.org"
     covers_url: str = "https://coverartarchive.org"
 
+    slskd_url: str = ""
+    slskd_api_key: str = ""
+    slskd_formats: str = "flac,mp3"
+    slskd_min_mp3_kbps: int = Field(256, ge=0)
+    slskd_max_megabytes: float = Field(150, gt=0)
+    slskd_prefer_hi_res: bool = False
+    slskd_length_tolerance_seconds: float = Field(5, ge=0)
+    slskd_avoid_words: str = "live,remix,cover,karaoke,instrumental,acoustic,demo,tribute"
+    slskd_search_seconds: float = Field(12, gt=0)
+    slskd_tries: int = Field(4, ge=1)
+    slskd_stall_seconds: float = Field(15, gt=0)
+    slskd_timeout_seconds: float = Field(180, gt=0, le=3600)
+    slskd_downloads_at_once: int = Field(3, ge=1)
+    slskd_folder: Path = Path("/slskd-downloads")
+    songs_folder: Path = Path("/songs")
+    delete_after_days: float = Field(7, gt=0)
+
     wait_test: bool = False
     wait_test_query: str = Field("wait test", min_length=1)
     wait_test_seconds: str = "5,15,30,60"
@@ -36,6 +54,19 @@ class Settings(BaseSettings):
         if not value.startswith(("http://", "https://")):
             raise ValueError("must start with http:// or https://")
         return value.rstrip("/")
+
+    @field_validator("slskd_url")
+    @classmethod
+    def _check_optional_url(cls, value: str) -> str:
+        return cls._check_url(value) if value else value
+
+    @field_validator("slskd_formats")
+    @classmethod
+    def _check_formats(cls, value: str) -> str:
+        parts = _parts(value)
+        if not parts or not set(parts) <= {"flac", "mp3"}:
+            raise ValueError("must be flac, mp3 or both, with the best one first")
+        return ",".join(parts)
 
     @field_validator("log_level")
     @classmethod
@@ -67,3 +98,15 @@ class Settings(BaseSettings):
     @property
     def album_types(self) -> list[str]:
         return self.musicbrainz_album_types.split(",")
+
+    @property
+    def formats(self) -> list[str]:
+        return self.slskd_formats.split(",")
+
+    @property
+    def avoid_words(self) -> frozenset[str]:
+        return frozenset(_parts(self.slskd_avoid_words))
+
+
+def _parts(value: str) -> list[str]:
+    return [part.strip().lower() for part in value.split(",") if part.strip()]

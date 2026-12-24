@@ -1,5 +1,7 @@
 name: explodrome # keeps this apart from your other containers
 
+# Addresses, folders and passwords go in the file .env. See .env.example.
+
 services:
   proxy:
     build: .
@@ -8,15 +10,18 @@ services:
       - 4544:4544 # change the left number to use another port
     extra_hosts:
       - host.docker.internal:host-gateway # lets the proxy reach the server it runs on
+    volumes:
+      - songs:/songs # downloaded songs, until they are deleted
+      - ${SLSKD_DOWNLOADS:-./slskd-downloads}:/slskd-downloads
     environment:
       # General
-      - NAVIDROME_URL=http://host.docker.internal:4533
+      - NAVIDROME_URL=${NAVIDROME_URL:-http://host.docker.internal:4533}
       - CONNECT_TIMEOUT_SECONDS=10
       - LOG_LEVEL=INFO # DEBUG, INFO, WARNING or ERROR
 
       # MusicBrainz: music that is not in your library
       - MUSICBRAINZ=fallback # fallback: only when the library has no match. Or: always, off
-      - MUSICBRAINZ_CONTACT= # your e-mail or website, sent to MusicBrainz because it asks for it
+      - MUSICBRAINZ_CONTACT=${MUSICBRAINZ_CONTACT:-} # your e-mail or website, sent to MusicBrainz because it asks for it
       - MUSICBRAINZ_SONGS=20 # most songs to show, 0 for none
       - MUSICBRAINZ_ALBUMS=10
       - MUSICBRAINZ_ARTISTS=5
@@ -25,8 +30,27 @@ services:
       - MUSICBRAINZ_TIMEOUT_SECONDS=12 # Resonus stops waiting after 15
       - MUSICBRAINZ_CACHE_HOURS=24
 
+      # slskd: downloads a song when you play it
+      - SLSKD_URL=${SLSKD_URL:-} # empty: no downloads
+      - SLSKD_API_KEY=${SLSKD_API_KEY:-}
+      - DELETE_AFTER_DAYS=7 # days after the last play
+      - SLSKD_FORMATS=flac,mp3 # best first
+      - SLSKD_MIN_MP3_KBPS=256
+      - SLSKD_MAX_MEGABYTES=150 # bigger files are skipped
+      - SLSKD_PREFER_HI_RES=false # true: 24-bit first. These files take longer to start
+      - SLSKD_LENGTH_TOLERANCE_SECONDS=5 # how much a file's length may differ from MusicBrainz
+      - SLSKD_AVOID_WORDS=live,remix,cover,karaoke,instrumental,acoustic,demo,tribute
+      - SLSKD_SEARCH_SECONDS=12 # longest search
+      - SLSKD_TRIES=4 # how many people to try
+      - SLSKD_STALL_SECONDS=15 # try the next person when nothing arrives for this long
+      - SLSKD_TIMEOUT_SECONDS=180 # give up on a song after this long
+      - SLSKD_DOWNLOADS_AT_ONCE=3
+
       # Wait test: songs that start late on purpose
       - WAIT_TEST=true # set to false when you are done
       - WAIT_TEST_QUERY=wait test # what to search for in your player
       - WAIT_TEST_SECONDS=5,15,30,60 # how late the songs start
       - WAIT_TEST_RESET_SECONDS=30 # how long until a played song starts late again
+
+volumes:
+  songs:

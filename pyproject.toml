@@ -1,10 +1,11 @@
 [project]
 name = "placeholder-name-proxy"
-version = "0.2.0"
+version = "0.3.0"
 description = "OpenSubsonic proxy that adds music discovery to Navidrome"
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28,<1",
+    "mutagen>=1.47,<2",
     "pydantic-settings>=2.6,<3",
     "starlette>=1.0,<2",
     "uvicorn>=0.32,<1",
