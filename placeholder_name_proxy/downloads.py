@@ -5,6 +5,7 @@ song's ID, and the file's date is when it was last played.
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -331,7 +332,9 @@ def song_file(path: Path) -> Response:
     # Remember when it was last played. Not at every request: a new date makes a player that
     # reads the song in parts start over.
     if time.time() - path.stat().st_mtime > 3600:
-        os.utime(path)
+        # Not allowed when the file has another owner, after PROXY_USER was changed.
+        with contextlib.suppress(PermissionError):
+            os.utime(path)
     return FileResponse(path, media_type=TYPES[path.suffix[1:]])
 
 
