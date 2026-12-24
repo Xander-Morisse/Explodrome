@@ -1,28 +1,19 @@
 services:
-  placeholder-name-proxy:
+  proxy:
     build: .
-    container_name: placeholder-name-proxy
     restart: unless-stopped
     ports:
-      - "4544:4544" # left: port on the server, right: PLACEHOLDER_NAME_PORT
+      - 4544:4544 # change the left number to use another port
     extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - host.docker.internal:host-gateway # lets the proxy reach the server it runs on
     environment:
-      # Where Navidrome runs, seen from this container. This default uses the port that
-      # Navidrome publishes on the server.
-      PLACEHOLDER_NAME_NAVIDROME_URL: "http://host.docker.internal:4533"
-      # Port the proxy listens on inside the container.
-      PLACEHOLDER_NAME_PORT: "4544"
-      # Seconds to wait for a connection to Navidrome.
-      PLACEHOLDER_NAME_CONNECT_TIMEOUT_SECONDS: "10"
-      # DEBUG, INFO, WARNING or ERROR.
-      PLACEHOLDER_NAME_LOG_LEVEL: "INFO"
+      # General
+      - NAVIDROME_URL=http://host.docker.internal:4533
+      - CONNECT_TIMEOUT_SECONDS=10
+      - LOG_LEVEL=INFO # DEBUG, INFO, WARNING or ERROR
 
-      # Wait test: adds songs that start late on purpose. Turn it off when you are done.
-      PLACEHOLDER_NAME_WAIT_TEST: "true"
-      # The search that shows the test songs.
-      PLACEHOLDER_NAME_WAIT_TEST_QUERY: "placeholder name wait test"
-      # How late the songs start, in whole seconds.
-      PLACEHOLDER_NAME_WAIT_TEST_SECONDS: "5,15,30,60"
-      # Seconds after a test song became ready before it starts late again.
-      PLACEHOLDER_NAME_WAIT_TEST_RESET_SECONDS: "30"
+      # Wait test: songs that start late on purpose
+      - WAIT_TEST=true # set to false when you are done
+      - WAIT_TEST_QUERY=wait test # what to search for in your player
+      - WAIT_TEST_SECONDS=5,15,30,60 # how late the songs start
+      - WAIT_TEST_RESET_SECONDS=30 # how long until a played song starts late again

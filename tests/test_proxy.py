@@ -21,7 +21,7 @@ from placeholder_name_proxy.config import Settings
 from placeholder_name_proxy.wait_test import NAMESPACE, TONE
 
 LOGIN = {"u": "listener", "t": "token", "s": "salt", "v": "1.16.1", "c": "test"}
-SEARCH = LOGIN | {"query": "Placeholder  Name Wait Test"}
+SEARCH = LOGIN | {"query": " Wait  Test"}
 
 
 def _serve(app) -> tuple[str, uvicorn.Server]:

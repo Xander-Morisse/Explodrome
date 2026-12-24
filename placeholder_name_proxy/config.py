@@ -1,19 +1,17 @@
-"""All settings. Each one is an environment variable that starts with PLACEHOLDER_NAME_."""
+"""All settings. Each one is an environment variable with the same name in capitals."""
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="PLACEHOLDER_NAME_")
-
     navidrome_url: str = "http://navidrome:4533"
     port: int = Field(4544, ge=1, le=65535)
     log_level: str = "INFO"
     connect_timeout_seconds: float = Field(10, gt=0)
 
     wait_test: bool = False
-    wait_test_query: str = Field("placeholder name wait test", min_length=1)
+    wait_test_query: str = Field("wait test", min_length=1)
     wait_test_seconds: str = "5,15,30,60"
     wait_test_reset_seconds: float = Field(30, ge=0)
 

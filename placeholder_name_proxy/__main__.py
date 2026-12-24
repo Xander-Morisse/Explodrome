@@ -13,7 +13,7 @@ def main() -> None:
         settings = Settings()
     except ValidationError as error:
         for problem in error.errors():
-            name = "PLACEHOLDER_NAME_" + "_".join(str(part) for part in problem["loc"]).upper()
+            name = "_".join(str(part) for part in problem["loc"]).upper()
             print(f"Wrong setting {name}: {problem['msg']}", file=sys.stderr)
         sys.exit(1)
 
