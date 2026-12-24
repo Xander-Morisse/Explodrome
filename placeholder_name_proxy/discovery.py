@@ -68,11 +68,13 @@ class Discovery:
         if endpoint in EMPTY:
             return subsonic.ok(fmt, **EMPTY[endpoint])
         try:
-            return await self._item(endpoint, fmt, params, ids[0])
+            with anyio.fail_after(self._seconds):
+                return await self._item(endpoint, fmt, params, ids[0])
         except NotFound:
             return subsonic.failed(fmt, 70, "MusicBrainz does not have this item")
-        except MusicBrainzError as error:
-            log.warning("MusicBrainz did not answer %s: %s", endpoint, error)
+        except (MusicBrainzError, TimeoutError) as error:
+            reason = str(error) or "it took too long"
+            log.warning("MusicBrainz did not answer %s: %s", endpoint, reason)
             return subsonic.failed(fmt, 0, "MusicBrainz did not answer")
 
     async def _item(
@@ -138,6 +140,8 @@ class Discovery:
             finally:
                 if self._running.get(user, (None, None))[1] is scope:
                     del self._running[user]
+        if scope.cancelled_caught and anyio.current_time() >= scope.deadline:
+            log.warning("MusicBrainz was too slow: showing what was found in time")
         return results
 
 

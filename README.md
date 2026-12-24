@@ -61,7 +61,8 @@ address or website: MusicBrainz asks for a way to reach whoever runs a program t
 is sent to MusicBrainz with every request, so leave it empty if you don't want that.
 
 MusicBrainz allows one request per second. A search needs up to three, so the first results take
-a few seconds. The same search is instant after that.
+a few seconds. The same search is instant after that. MusicBrainz is sometimes too busy to answer.
+The proxy then keeps trying until `MUSICBRAINZ_TIMEOUT_SECONDS` and shows what it has found.
 
 ## Run the wait test
 

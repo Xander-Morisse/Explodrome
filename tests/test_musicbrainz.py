@@ -252,7 +252,7 @@ def test_outside_items_need_a_login(make, fake):
 
 
 def test_asks_again_when_musicbrainz_is_busy(make, fake):
-    fake.busy = 2
+    fake.busy = 5
     assert get(make(), "getAlbum", id=f"mb-al-{GROUP}")["status"] == "ok"
 
 
@@ -270,6 +270,13 @@ def test_slow_musicbrainz_does_not_hold_up_the_search(make, fake):
     started = time.monotonic()
     get(make(musicbrainz_timeout_seconds=0.5), "search3", query="nothing here")
     assert time.monotonic() - started < 1.5
+
+
+def test_slow_album_page_gives_an_error_in_time(make, fake):
+    fake.delay = 2
+    started = time.monotonic()
+    answer = get(make(musicbrainz_timeout_seconds=0.5), "getAlbum", id=f"mb-al-{GROUP}")
+    assert (answer["status"], time.monotonic() - started < 1.5) == ("failed", True)
 
 
 def test_newer_search_stops_the_older_one(make, fake):

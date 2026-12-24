@@ -26,7 +26,8 @@ _LUCENE = re.compile(r'([+\-&|!(){}\[\]^"~*?:\\/])')
 _PAGE = 100
 _MAX_ARTIST_PAGES = 3
 _MAX_COVER_BYTES = 10_000_000
-_ATTEMPTS = 3
+# MusicBrainz is often busy for everyone at once, and then refuses requests for a moment.
+_ATTEMPTS = 10
 
 
 class MusicBrainzError(Exception):
@@ -90,6 +91,7 @@ class MusicBrainz:
         data = await self._get("recording", query=query, limit=_PAGE)
         # The same song is listed once per live version, remaster and so on. Show it once, and
         # put songs that were released most often first: those are nearly always the known ones.
+        # Before that comes how well the title and the artist fit what was typed.
         versions = defaultdict(list)
         for recording in data.get("recordings", []):
             if recording.get("releases") and not recording.get("video"):
@@ -98,7 +100,7 @@ class MusicBrainz:
 
         def rank(group: list[dict]) -> tuple:
             released = sum(len(recording["releases"]) for recording in group)
-            return _exact(group[0]["title"], words), released, _score(group[0])
+            return _fit(group[0], words), released, _score(group[0])
 
         songs = []
         for group in sorted(versions.values(), key=rank, reverse=True):
@@ -111,7 +113,12 @@ class MusicBrainz:
         data = await self._get("release-group", query=query, limit=_PAGE)
         groups = [g for g in data.get("release-groups", []) if self._wanted(g)]
         groups.sort(
-            key=lambda g: (_exact(g["title"], words), not _secondary(g), g.get("count", 0)),
+            key=lambda g: (
+                _fit(g, words),
+                not _secondary(g),
+                g.get("primary-type") == "Album",
+                g.get("count", 0),
+            ),
             reverse=True,
         )
         return [_album(group) for group in groups]
@@ -237,7 +244,7 @@ class MusicBrainz:
             if answer.status_code == 404:
                 raise NotFound(path)
             if answer.status_code in {429, 503} and attempt < _ATTEMPTS:
-                log.info("MusicBrainz is busy, trying again")
+                log.debug("MusicBrainz is busy, trying again")
                 await anyio.sleep(_seconds(answer.headers.get("retry-after")))
                 continue
             if not answer.is_success:
@@ -399,6 +406,10 @@ def _exact(name: str, words: list[str]) -> bool:
     """Whether every word of the name was searched for: "Creep" for "radiohead creep"."""
     typed = {_plain(word) for word in words}
     return all(_plain(word) in typed for word in _words(name))
+
+
+def _fit(item: dict, words: list[str]) -> int:
+    return _exact(item["title"], words) + _exact(_credit(item), words)
 
 
 def _query(words: list[str], fields: tuple[str, ...]) -> str:

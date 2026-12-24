@@ -22,7 +22,7 @@ services:
       - MUSICBRAINZ_ARTISTS=5
       - MUSICBRAINZ_ALBUM_TYPES=album,ep,single
       - MUSICBRAINZ_MIN_LETTERS=2 # shorter searches only look in your library
-      - MUSICBRAINZ_TIMEOUT_SECONDS=10
+      - MUSICBRAINZ_TIMEOUT_SECONDS=12 # Resonus stops waiting after 15
       - MUSICBRAINZ_CACHE_HOURS=24
 
       # Wait test: songs that start late on purpose

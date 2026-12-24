@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     musicbrainz_artists: int = Field(5, ge=0, le=25)
     musicbrainz_album_types: str = "album,ep,single"
     musicbrainz_min_letters: int = Field(2, ge=1)
-    musicbrainz_timeout_seconds: float = Field(10, gt=0)
+    musicbrainz_timeout_seconds: float = Field(12, gt=0)
     musicbrainz_cache_hours: float = Field(24, gt=0)
     musicbrainz_requests_per_second: float = Field(1, gt=0, le=50)
     musicbrainz_url: str = "https://musicbrainz.org"
