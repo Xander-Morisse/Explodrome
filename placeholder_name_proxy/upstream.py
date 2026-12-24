@@ -1,7 +1,6 @@
 """Forwards requests to Navidrome without changing them."""
 
 import logging
-from urllib.parse import parse_qsl
 
 import anyio
 import httpx
@@ -121,10 +120,18 @@ class Upstream:
         response.raw_headers = _response_headers(answer)
         return response
 
-    async def fetch(self, request: Request) -> httpx.Response | Response:
-        """Relay the request and return the whole, uncompressed answer so it can be edited."""
+    async def fetch(
+        self, request: Request, path: str | None = None, query: str = ""
+    ) -> httpx.Response | Response:
+        """Relay the request and return the whole, uncompressed answer so it can be edited.
+
+        With a path, ask for that instead, with the login that the request came with.
+        """
+        outgoing = self._build(request, plain=True)
+        if path:
+            outgoing.url = self._url(path.encode(), query.encode())
         try:
-            return await self._client.send(self._build(request, plain=True))
+            return await self._client.send(outgoing)
         except httpx.TransportError as error:
             return _unreachable(error)
 
@@ -142,15 +149,6 @@ class Upstream:
             return answer.json()["subsonic-response"]["status"] == "ok"
         except (httpx.TransportError, ValueError, KeyError, TypeError):
             return False
-
-
-async def subsonic_params(request: Request) -> dict[str, str]:
-    """Parameters from the URL and, for a form POST, from the body."""
-    params = dict(request.query_params)
-    if request.headers.get("content-type", "").startswith("application/x-www-form-urlencoded"):
-        body = (await request.body()).decode("utf-8", "replace")
-        params |= dict(parse_qsl(body, keep_blank_values=True))
-    return params
 
 
 def edited(answer: httpx.Response, body: bytes) -> Response:

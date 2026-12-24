@@ -7,17 +7,19 @@ Three ways of making the player wait are compared:
 * trickle: a little ID3 tag padding is sent every second until the song is ready
 """
 
-import json
 import logging
 import re
 import time
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from importlib.resources import files
 
 import anyio
+import httpx
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
+
+from . import native, subsonic
+from .upstream import Upstream, edited
 
 log = logging.getLogger("placeholder_name.wait_test")
 
@@ -25,8 +27,12 @@ TONE = files("placeholder_name_proxy").joinpath("tone.mp3").read_bytes()
 TONE_SECONDS = 10
 PADDING_PER_SECOND = 1024
 MODES = ("silent", "headers", "trickle")
-NAMESPACE = "http://subsonic.org/restapi"
 _ID = re.compile(r"placeholder-name-wait-(silent|headers|trickle)-(\d{1,3})")
+ALBUM_ID = "placeholder-name-wait-album"
+ARTIST_ID = "placeholder-name-wait-artist"
+NAME = "PLACEHOLDER NAME wait test"
+# Things a player reports or saves about a song. There is nothing to keep for a test song.
+IGNORED = {"scrobble", "reportPlayback", "savePlayQueue", "star", "unstar", "setRating"}
 _RANGE = re.compile(r"bytes=(\d*)-(\d*)")
 
 
@@ -39,7 +45,8 @@ class Run:
 
 
 class WaitTest:
-    def __init__(self, waits: list[int], query: str, reset_seconds: float):
+    def __init__(self, upstream: Upstream, waits: list[int], query: str, reset_seconds: float):
+        self._upstream = upstream
         self._waits = waits
         self._query = _normal(query)
         self._reset = reset_seconds
@@ -48,9 +55,9 @@ class WaitTest:
     def matches(self, query: str) -> bool:
         return _normal(query) == self._query
 
-    def owns(self, song_id: str) -> bool:
-        match = _ID.fullmatch(song_id)
-        return bool(match) and int(match[2]) in self._waits
+    def owns(self, item_id: str) -> bool:
+        match = _ID.fullmatch(item_id)
+        return item_id in {ALBUM_ID, ARTIST_ID} or (bool(match) and int(match[2]) in self._waits)
 
     def songs(self) -> list[dict]:
         return [
@@ -63,10 +70,14 @@ class WaitTest:
         mode, wait = self._parse(song_id)
         return {
             "id": song_id,
+            "parent": ALBUM_ID,
             "isDir": False,
             "title": f"Wait {wait}s ({mode})",
-            "artist": "PLACEHOLDER NAME wait test",
-            "album": "PLACEHOLDER NAME wait test",
+            "artist": NAME,
+            "artistId": ARTIST_ID,
+            "album": NAME,
+            "albumId": ALBUM_ID,
+            "track": self._waits.index(wait) * len(MODES) + MODES.index(mode) + 1,
             "duration": TONE_SECONDS,
             "size": len(TONE),
             "suffix": "mp3",
@@ -76,27 +87,94 @@ class WaitTest:
             "mediaType": "song",
         }
 
-    def add_to_search(self, body: bytes, fmt: str) -> bytes | None:
-        """Navidrome's search answer plus the test songs, or None to leave it alone."""
-        if fmt == "json":
-            data = json.loads(body)
-            root = data["subsonic-response"]
-            if root.get("status") != "ok":
+    def album(self) -> dict:
+        count = len(self._waits) * len(MODES)
+        return {
+            "id": ALBUM_ID,
+            "name": NAME,
+            "artist": NAME,
+            "artistId": ARTIST_ID,
+            "songCount": count,
+            "duration": count * TONE_SECONDS,
+            "created": "2026-01-01T00:00:00Z",
+        }
+
+    def artist(self) -> dict:
+        return {"id": ARTIST_ID, "name": NAME, "albumCount": 1}
+
+    async def answer(self, request: Request, endpoint: str) -> Response | None:
+        """The answer for a test song or the test search, or None for anything else."""
+        pairs = await subsonic.read_params(request)
+        params = dict(pairs)
+        fmt = params.get("f", "xml")
+        if endpoint in {"search2", "search3"} and self.matches(params.get("query", "")):
+            return await self._search(request, params, endpoint[-1])
+
+        item_id = next((value for _, value in pairs if self.owns(value)), None)
+        if item_id is None:
+            return None
+        if not await self._upstream.login_ok(params):
+            return subsonic.failed(fmt, 40, "Wrong username or password")
+        if endpoint in IGNORED:
+            return subsonic.ok(fmt)
+        if _ID.fullmatch(item_id):
+            if endpoint in {"stream", "download"}:
+                return await self.stream(request, item_id)
+            if endpoint == "getSong":
+                return subsonic.ok(fmt, song=self.song(item_id))
+        elif content := self._page(endpoint, item_id):
+            return subsonic.ok(fmt, **content)
+        return subsonic.failed(fmt, 70, "The wait test does not have this")
+
+    async def answer_native(self, request: Request, kind: str, item_id: str) -> Response | None:
+        """The same for Navidrome's own API, which its web page uses."""
+        asked = request.query_params
+        if item_id:
+            if not self.owns(item_id):
                 return None
-            result = root.setdefault("searchResult3", {})
-            result["song"] = [*result.get("song", []), *self.songs()]
-            return json.dumps(data).encode()
-        if fmt == "xml":
-            ET.register_namespace("", NAMESPACE)
-            root = ET.fromstring(body)
-            if root.get("status") != "ok":
-                return None
-            result = root.find(f"{{{NAMESPACE}}}searchResult3")
-            if result is None:
-                result = ET.SubElement(root, f"{{{NAMESPACE}}}searchResult3")
-            for song in self.songs():
-                ET.SubElement(result, f"{{{NAMESPACE}}}song", xml_attributes(song))
-            return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            if kind == "song" and _ID.fullmatch(item_id):
+                item = self.song(item_id)
+            else:
+                item = {ALBUM_ID: self.album(), ARTIST_ID: self.artist()}.get(item_id)
+            return await native.one(request, self._upstream, kind, item) if item else None
+
+        items = {"song": self.songs(), "album": [self.album()], "artist": [self.artist()]}[kind]
+        wanted = (
+            self.matches(asked.get(native.SEARCH_FILTERS[kind], ""))
+            or asked.get("album_id") == ALBUM_ID
+            or asked.get("artist_id") == ARTIST_ID
+        )
+        if not wanted or not native.first_page(request):
+            return None
+        return await native.many(request, self._upstream, kind, items)
+
+    async def _search(self, request: Request, params: dict[str, str], version: str) -> Response:
+        answer = await self._upstream.fetch(request)
+        if not isinstance(answer, httpx.Response):
+            return answer
+        found = subsonic.SearchAnswer(answer.content, params.get("f", "xml"), version)
+        if not found.ok:
+            return edited(answer, answer.content)
+        items = {"song": self.songs(), "album": [self.album()], "artist": [self.artist()]}
+        for kind, extra in items.items():
+            # Some players ask for one kind at a time, or keep asking for the next page.
+            first_page = params.get(f"{kind}Offset", "0") in {"", "0"}
+            if first_page and params.get(f"{kind}Count") != "0":
+                found.add(kind, extra)
+        return edited(answer, found.body())
+
+    def _page(self, endpoint: str, item_id: str) -> dict | None:
+        """What an album or artist page shows. Older players browse by directory."""
+        album, artist = self.album(), self.artist()
+        if endpoint == "getMusicDirectory":
+            children = self.songs()
+            if item_id == ARTIST_ID:
+                children = [album | {"parent": ARTIST_ID, "isDir": True, "title": NAME}]
+            return {"directory": {"id": item_id, "name": NAME, "child": children}}
+        if endpoint == "getAlbum" and item_id == ALBUM_ID:
+            return {"album": album | {"song": self.songs()}}
+        if endpoint == "getArtist" and item_id == ARTIST_ID:
+            return {"artist": artist | {"album": [album]}}
         return None
 
     async def stream(self, request: Request, song_id: str) -> Response:
@@ -191,9 +269,5 @@ def _ranged(header: str | None) -> Response:
     return Response(TONE[start : end + 1], 206, headers=headers, media_type="audio/mpeg")
 
 
-def xml_attributes(song: dict) -> dict[str, str]:
-    return {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in song.items()}
-
-
 def _normal(query: str) -> str:
-    return " ".join(query.strip().strip('"').lower().split())
+    return " ".join(query.strip().strip('"*').lower().split())
