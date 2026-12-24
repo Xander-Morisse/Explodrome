@@ -17,11 +17,35 @@ test. It does not search MusicBrainz, use slskd or delete anything yet.
 
 Your Navidrome setup does not change, and its own address keeps working.
 
-If the proxy can't reach Navidrome, Navidrome's port is probably not published on the server.
-Put both containers on the same Docker network and use `http://<navidrome container>:4533`.
-
 The proxy has no HTTPS of its own. If you use it over the internet, put it behind the same
 reverse proxy or VPN as Navidrome.
+
+## If it does not open
+
+Open `http://<server>:4544` in a browser, with `http` and not `https`. You should see
+Navidrome's login page. If not:
+
+- **The page says the proxy cannot reach Navidrome.** Navidrome's port is not reachable from
+  the container. Find Navidrome's network with
+  `docker inspect <navidrome container> --format '{{json .NetworkSettings.Networks}}'`, then
+  put the proxy on it by adding this to `docker-compose.yml`:
+
+  ```yaml
+  services:
+    proxy:
+      # ...keep what is already here
+      networks:
+        - navidrome
+
+  networks:
+    navidrome:
+      external: true
+      name: <network name>
+  ```
+
+  Set `NAVIDROME_URL` to `http://<navidrome container>:4533`.
+- **The browser cannot connect or keeps loading.** Run `docker compose ps`. If the proxy is
+  running, the server's firewall probably blocks port 4544.
 
 ## Run the wait test
 
@@ -36,7 +60,7 @@ reverse proxy or VPN as Navidrome.
 | headers | The start of the answer, then nothing |
 | trickle | A few empty bytes every second |
 
-Afterwards, set `WAIT_TEST` to `"false"` and run `docker compose up -d`.
+Afterwards, set `WAIT_TEST` to `false` and run `docker compose up -d`.
 
 ## Develop
 

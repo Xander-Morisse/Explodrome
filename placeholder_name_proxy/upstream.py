@@ -28,6 +28,7 @@ UNTRUSTED = {"remote-user"}
 
 class Upstream:
     def __init__(self, base_url: str, connect_timeout: float):
+        self._url_text = base_url
         self._base = httpx.URL(base_url)
         # No read timeout: Navidrome's event stream and long songs can be quiet for a while.
         self._client = httpx.AsyncClient(
@@ -37,6 +38,26 @@ class Upstream:
         )
         # Send only what the player sent: httpx would add its own Accept-Encoding and more.
         self._client.headers.clear()
+
+    async def report_connection(self) -> None:
+        """Log whether Navidrome can be reached, and keep trying until it can."""
+        reported = False
+        while True:
+            try:
+                await self._client.get(self._url(b"/ping", b""), timeout=10)
+                log.info("Connected to Navidrome at %s", self._url_text)
+                return
+            except httpx.TransportError as error:
+                if not reported:
+                    log.error(
+                        "CANNOT REACH NAVIDROME at %s (%s). Check NAVIDROME_URL. If Navidrome "
+                        "runs in Docker, put both on one Docker network: see the README. "
+                        "Trying again every 10 seconds.",
+                        self._url_text,
+                        str(error) or type(error).__name__,
+                    )
+                    reported = True
+            await anyio.sleep(10)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -135,4 +156,8 @@ def _connection_tokens(value: str) -> set[str]:
 def _unreachable(error: Exception) -> Response:
     # The error text has no URL in it, so no login details end up in the log.
     log.error("Navidrome did not answer: %s %s", type(error).__name__, error)
-    return PlainTextResponse("The proxy could not reach Navidrome.", status_code=502)
+    return PlainTextResponse(
+        "The proxy is running, but it cannot reach Navidrome.\n"
+        'Run "docker compose logs proxy" on the server to see why.\n',
+        status_code=502,
+    )

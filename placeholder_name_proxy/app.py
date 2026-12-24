@@ -5,6 +5,7 @@ import json
 import logging
 import xml.etree.ElementTree as ET
 
+import anyio
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -40,10 +41,12 @@ def create_app(settings: Settings) -> Starlette:
 
     @contextlib.asynccontextmanager
     async def lifespan(_: Starlette):
-        log.info("Forwarding to %s", settings.navidrome_url)
         if wait_test:
             log.info('Wait test is on: search for "%s" in your player', settings.wait_test_query)
-        yield
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(upstream.report_connection)
+            yield
+            tasks.cancel_scope.cancel()
         await upstream.close()
 
     return Starlette(

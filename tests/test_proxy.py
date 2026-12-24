@@ -184,8 +184,17 @@ def test_wait_test_can_be_turned_off(make_proxy):
     assert "placeholder-name-wait" not in json.dumps(answer.json())
 
 
-def test_says_so_when_navidrome_is_down(make_proxy):
-    assert make_proxy(navidrome_url="http://127.0.0.1:1").get("/").status_code == 502
+def test_says_so_when_navidrome_is_down(make_proxy, caplog):
+    answer = make_proxy(navidrome_url="http://127.0.0.1:1").get("/")
+    assert (answer.status_code, "cannot reach Navidrome" in answer.text) == (502, True)
+    assert "CANNOT REACH NAVIDROME at http://127.0.0.1:1" in caplog.text
+
+
+def test_reports_the_connection_at_startup(make_proxy, navidrome, caplog):
+    with caplog.at_level("INFO"):
+        make_proxy()
+        time.sleep(0.3)
+    assert f"Connected to Navidrome at {navidrome}" in caplog.text
 
 
 def test_rejects_wrong_settings():
