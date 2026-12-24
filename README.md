@@ -9,13 +9,17 @@ test. It does not search MusicBrainz, use slskd or delete anything yet.
 
 ## Start it
 
-1. Copy this folder to the server that runs Navidrome.
+1. Copy this folder to the server that runs Navidrome. Keep it in a folder of its own.
 2. Check `NAVIDROME_URL` in `docker-compose.yml`.
 3. Run `docker compose up -d --build`.
 4. In Resonus, add a server with the address `http://<server>:4544` and your normal Navidrome
    login.
 
 Your Navidrome setup does not change, and its own address keeps working.
+
+**Keep Navidrome's Docker Compose file separate.** Don't replace it with this one, paste this one
+into it, or run these commands in its folder. Don't add `--remove-orphans` either: in a shared
+Compose project, it removes every container that is not in the file, which can include Navidrome.
 
 The proxy has no HTTPS of its own. If you use it over the internet, put it behind the same
 reverse proxy or VPN as Navidrome.

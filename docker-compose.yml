@@ -1,3 +1,5 @@
+name: explodrome # keeps this apart from your other containers
+
 services:
   proxy:
     build: .
