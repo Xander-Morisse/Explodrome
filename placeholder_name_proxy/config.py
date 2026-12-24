@@ -43,11 +43,11 @@ class Settings(BaseSettings):
     slskd_min_free_megabytes: float = Field(1000, ge=0)
     slskd_downloads_at_once: int = Field(3, ge=1)
     slskd_folder: Path = Path("/slskd-downloads")
-    songs_folder: Path = Path("/songs")
+    # The proxy's own notes, and the songs that versions before 0.5 saved
+    data_folder: Path = Path("/songs")
     music_folder: str = ""
     library_folder: Path = Path("/music")
     keep_as: str = "{artist}/{album}/{track} {title}"
-    delete_after_days: float = Field(7, gt=0)
 
     wait_test: bool = False
     wait_test_query: str = Field("wait test", min_length=1)

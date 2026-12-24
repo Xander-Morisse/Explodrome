@@ -1,18 +1,18 @@
 # PLACEHOLDER NAME proxy
 
 A proxy between an OpenSubsonic player, such as Resonus, and Navidrome. The goal is to find
-songs you don't own, download them through slskd when you play them, and delete them later
-unless you like them or add them to a playlist.
+songs you don't own, download them through slskd when you play them, and add them to your library
+when you like them or put them in a playlist.
 
 **Current state: step 4.** When a search finds nothing in your library, the proxy shows songs,
-albums and artists from MusicBrainz. Playing such a song downloads it through slskd. It is
-deleted some days after you last played it, unless you like it or add it to a playlist.
+albums and artists from MusicBrainz. Playing such a song downloads it through slskd.
+The proxy never deletes a song.
 
 ## Start it
 
 1. Copy this folder to the server that runs Navidrome and slskd. Keep it in a folder of its own.
 2. Run `cp .env.example .env` and fill in `.env`: the addresses, slskd's network, API key and
-   download folder. All other settings are in `docker-compose.yml`.
+   download folder.
 3. Run `docker compose up -d --build`.
 4. Run `docker compose logs proxy`. It should say "Connected to Navidrome" and "Connected to
    slskd". If not, it says what to check.
@@ -51,7 +51,7 @@ request, so leave it empty if you don't want that.
 
 MusicBrainz allows one request per second. A search needs up to three, so the first results take
 a few seconds. The same search is instant after that. MusicBrainz is sometimes too busy to answer.
-The proxy then keeps trying until `MUSICBRAINZ_TIMEOUT_SECONDS` and shows what it has found.
+The proxy then keeps trying for 12 seconds and shows what it has found.
 
 ## slskd
 
@@ -74,13 +74,10 @@ web:
 ```
 
 **Download folder.** `SLSKD_DOWNLOADS` is the folder on the server, not the path inside slskd's
-container. The proxy copies each song out of it and then removes slskd's copy. It never removes
-files that were there before. If the log says that it can't read or
-delete there, set `PROXY_USER` in `.env` to the folder's owner, as shown by `ls -ldn <folder>`.
-
-**Disk space.** Downloaded songs are in a Docker volume, on the disk where Docker keeps its data.
-To use another disk, make a folder there that `PROXY_USER` can write in, and set `SONGS_FOLDER` in
-`.env` to it. If the log says `DISK FULL`, nothing more is downloaded until there is space again.
+container. Songs stay where slskd puts them: the proxy plays them from there and can't change or
+delete anything in that folder. If the log says that it can't read there, set `PROXY_USER` in `.env`
+to the folder's owner, as shown by `ls -ldn <folder>`. If it says `DISK FULL`, that disk has less
+than 1 GB left, and nothing more is downloaded until there is space again.
 
 **The first play takes a while**, sometimes more than a minute. The proxy searches Soulseek, picks a
 file with the right name and length, and downloads all of it before the music starts. You can skip
@@ -88,31 +85,26 @@ through the song from the second play on. The log shows each step.
 
 ## Keep a song
 
-Like a song or add it to a playlist, and the proxy moves it into your music library. This also
+Like a song or add it to a playlist, and the proxy copies it into your music library. This also
 works for a song that you have not played yet. Navidrome notices the new file within seconds, and
 then the proxy passes on the like or the playlist change. A song that you kept stays when you
 unlike it later. Whole albums and artists can't be kept at once.
 
 Set `MUSIC_FOLDER` in `.env` to Navidrome's music folder on the server. `PROXY_USER` has to be
-able to write there and in slskd's download folder. `KEEP_AS` in `docker-compose.yml` decides the
-folders and names of kept songs.
+able to write there. slskd's own copy stays in its download folder.
 
-## Run the wait test
+## Playing search results
 
-1. Search for `wait test` in Resonus, another Subsonic player, or Navidrome's web page at
-   `http://<server>:4544`. You see songs such as "Wait 15s (silent)", and an album with all of
-   them. On the web page, search under Songs or Albums.
-2. Play them one at a time, starting with the shortest. Each one is a 10-second tone.
-3. Run `docker compose logs proxy`. The log says `PLAYER WAITED` or `PLAYER GAVE UP`
-   for each try. "Request 2" means the player tried again by itself.
+Resonus puts all songs from a search in its queue when you click one, and asks for the next one
+right away. The proxy only downloads the song you clicked. The next search result is downloaded
+when you skip to it, or shortly before the current song ends. Songs of an album are downloaded one
+ahead, so that they follow each other without a pause.
 
-| Name | What the player gets while it waits |
-| --- | --- |
-| silent | Nothing |
-| headers | The start of the answer, then nothing |
-| trickle | A few empty bytes every second |
+## Other settings
 
-Afterwards, set `WAIT_TEST` to `false` and run `docker compose up -d`.
+The rest has defaults that you normally don't have to touch, such as the file formats, or a wait
+test for new players. They are listed in `placeholder_name_proxy/config.py`. To change one, add it in
+capitals under `environment` in `docker-compose.yml`, for example `- SLSKD_FORMATS=flac`.
 
 ## Develop
 

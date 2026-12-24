@@ -14,14 +14,14 @@ class BadFile(Exception):
 
 def check(path: Path, seconds: float | None, tolerance: float) -> None:
     try:
-        audio = FLAC(path) if path.suffix == ".flac" else MP3(path)
+        audio = FLAC(path) if path.suffix.lower() == ".flac" else MP3(path)
     except MutagenError as error:
         raise BadFile("the file is damaged") from error
     if seconds and abs(audio.info.length - seconds) > tolerance:
         raise BadFile(f"it is {audio.info.length:.0f}s long instead of {seconds:.0f}s")
 
 
-def write(path: Path, song: dict, cover: tuple[bytes, str] | None) -> None:
+def write(path: Path, suffix: str, song: dict, cover: tuple[bytes, str] | None) -> None:
     """Replace the sharer's tags. Their cover stays when there is no better one."""
     values = {
         "title": song["title"],
@@ -36,7 +36,7 @@ def write(path: Path, song: dict, cover: tuple[bytes, str] | None) -> None:
     }
     values = {key: str(value) for key, value in values.items() if value}
     try:
-        if path.suffix == ".flac":
+        if suffix == ".flac":
             _write_flac(path, values, cover)
         else:
             _write_mp3(path, values, cover)
@@ -45,14 +45,6 @@ def write(path: Path, song: dict, cover: tuple[bytes, str] | None) -> None:
         if error.args and isinstance(error.args[0], OSError):
             raise error.args[0] from error
         raise BadFile("the tags could not be written") from error
-
-
-def write_place(path: Path, suffix: str, song: dict) -> None:
-    """Add the track and disc number, which are only looked up for songs that are kept."""
-    audio = FLAC(path) if suffix == ".flac" else EasyMP3(path)
-    audio["tracknumber"] = str(song["track"])
-    audio["discnumber"] = str(song.get("discNumber", 1))
-    audio.save()
 
 
 def _write_flac(path: Path, values: dict[str, str], cover: tuple[bytes, str] | None) -> None:

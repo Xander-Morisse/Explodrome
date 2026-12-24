@@ -1,12 +1,11 @@
 """Downloads a song when it is played, and keeps the player waiting until it is there.
 
-The songs are kept in a folder of their own that Navidrome does not scan. The file name is the
-song's ID, and the file's date is when it was last played.
+The songs stay where slskd puts them. The proxy only remembers which file belongs to which song.
 """
 
 import asyncio
 import contextlib
-import errno
+import json
 import logging
 import os
 import re
@@ -36,7 +35,8 @@ DISK_FULL = "The server's disk is full"
 # Resonus asks for the first bytes of the next songs, so that they are ready in time.
 _PEEK = re.compile(r"bytes=0-\d{1,3}")
 
-Cover = tuple[bytes, str] | None
+# The longest wait before a song from the search results may be downloaded.
+MAX_HOLD_SECONDS = 900
 
 
 class DownloadFailed(Exception):
@@ -47,66 +47,55 @@ class Downloads:
     def __init__(
         self,
         slskd: Slskd,
-        songs_folder: Path,
+        data_folder: Path,
         slskd_folder: Path,
         wishes: Wishes,
         tries: int,
         stall_seconds: float,
         timeout_seconds: float,
         at_once: int,
-        keep_days: float,
         min_free_megabytes: float,
     ):
         self._slskd = slskd
-        self._songs = songs_folder
+        self._data = data_folder
+        self._notes = data_folder / "downloads.json"
+        # Per song: the path of its file inside slskd's downloads.
+        self._places: dict[str, str] = {}
         self._slskd_folder = slskd_folder
         self._wishes = wishes
         self._tries = tries
         self._stall = stall_seconds
         self._timeout = timeout_seconds
         self._room = asyncio.Semaphore(at_once)
-        self._keep_seconds = keep_days * 86400
         self._min_free = min_free_megabytes * 1_000_000
         self._jobs: dict[str, asyncio.Task[Path]] = {}
         self._failures: dict[str, tuple[float, str]] = {}
 
-    def check_folders(self) -> None:
-        """Say so at the start when a folder is missing or can't be used."""
+    def start(self) -> None:
+        """Read which songs are here, and say so when a folder can't be used."""
         try:
-            self._songs.mkdir(parents=True, exist_ok=True)
-            for left_over in self._songs.glob("*.part.*"):
-                left_over.unlink()
-            usable = os.access(self._songs, os.W_OK)
-        except OSError:
-            usable = False
-        if not usable:
-            log.error("CANNOT WRITE to %s, the folder for downloaded songs", self._songs)
-        if not self._slskd_folder.is_dir() or not os.access(self._slskd_folder, os.R_OK):
-            log.error("CANNOT READ slskd's downloads. Check SLSKD_DOWNLOADS")
-        elif not os.access(self._slskd_folder, os.W_OK):
-            log.warning("Songs stay in slskd's downloads too, because the proxy can't delete there")
+            self._data.mkdir(parents=True, exist_ok=True)
+            if self._notes.exists():
+                self._places = json.loads(self._notes.read_text())
+        except (OSError, ValueError) as error:
+            log.error("Could not read where the downloaded songs are: %s", error)
+        if not self._slskd_folder.is_dir() or not os.access(self._slskd_folder, os.R_OK | os.X_OK):
+            log.error("CANNOT READ slskd's downloads. Check SLSKD_DOWNLOADS and PROXY_USER")
         with contextlib.suppress(OSError, DownloadFailed):
             self._check_space()
 
     def _check_space(self, size: int = 0) -> None:
-        """Stop before a download that would fill up a disk, which other programs need too."""
-        places = (
-            (self._songs, "the folder for downloaded songs", "SONGS_FOLDER"),
-            (self._slskd_folder, "slskd's downloads", "SLSKD_DOWNLOADS"),
-        )
-        for folder, name, setting in places:
-            free = shutil.disk_usage(folder).free
-            if free - size < self._min_free:
-                log.error(
-                    "DISK FULL: the disk with %s (%s) has %.0f MB free. The song needs %.0f MB, "
-                    "and SLSKD_MIN_FREE_MEGABYTES keeps %.0f MB free",
-                    name,
-                    setting,
-                    free / 1_000_000,
-                    size / 1_000_000,
-                    self._min_free / 1_000_000,
-                )
-                raise DownloadFailed(DISK_FULL)
+        """Stop before a download that would fill up the disk, which other programs need too."""
+        free = shutil.disk_usage(self._slskd_folder).free
+        if free - size < self._min_free:
+            log.error(
+                "DISK FULL: the disk with slskd's downloads has %.0f MB free. The song needs "
+                "%.0f MB, and %.0f MB has to stay free",
+                free / 1_000_000,
+                size / 1_000_000,
+                self._min_free / 1_000_000,
+            )
+            raise DownloadFailed(DISK_FULL)
 
     async def close(self) -> None:
         for job in self._jobs.values():
@@ -116,8 +105,13 @@ class Downloads:
     # --- Songs that are here ---
 
     def find(self, song_id: str) -> Path | None:
+        if place := self._places.get(song_id):
+            path = self._slskd_folder / place
+            if path.is_file():
+                return path
+        # Versions before 0.5 made copies in the data folder.
         for extension in TYPES:
-            path = self._songs / f"{song_id}.{extension}"
+            path = self._data / f"{song_id}.{extension}"
             if path.is_file():
                 return path
         return None
@@ -127,21 +121,9 @@ class Downloads:
         path = self.find(song_id)
         if path is None:
             return {}
-        extension = path.suffix[1:]
+        extension = _format(path)
         size = path.stat().st_size
         return {"suffix": extension, "contentType": TYPES[extension], "size": size}
-
-    async def delete_old_songs(self) -> None:
-        """Every hour, delete the songs that were not played for the set number of days."""
-        while True:
-            for path in self._songs.glob("mb-so-*"):
-                try:
-                    if time.time() - path.stat().st_mtime > self._keep_seconds:
-                        path.unlink()
-                        log.info("Deleted %s: not played for a while", path.name)
-                except OSError as error:
-                    log.warning("Could not delete %s: %s", path.name, error)
-            await anyio.sleep(3600)
 
     # --- Playing ---
 
@@ -151,9 +133,12 @@ class Downloads:
         fmt: str,
         song_id: str,
         look_up: Callable[[], Awaitable[dict]],
-        cover: Callable[[], Awaitable[Cover]],
+        may_start: Callable[[], bool] = lambda: True,
     ) -> Response:
-        """The song. When it is not here yet, download it while the player waits."""
+        """The song. When it is not here yet, download it while the player waits.
+
+        The download starts once `may_start` says so.
+        """
         if path := self.find(song_id):
             return song_file(path)
         if request.method == "HEAD":
@@ -162,44 +147,59 @@ class Downloads:
         if time.monotonic() - failed_at < REMEMBER_FAILURE_SECONDS:
             return subsonic.failed(fmt, 70, reason)
 
-        job = self._job(song_id, look_up, cover)
-        # The download goes on when the player hangs up: the next try then finds the song.
         peek = _PEEK.fullmatch(request.headers.get("range", ""))
+        quiet_until = time.monotonic() + QUIET_SECONDS
+        while song_id not in self._jobs and not may_start():
+            if peek:
+                return subsonic.failed(fmt, 70, "This song is downloaded when you play it")
+            if time.monotonic() > quiet_until:
+                return self._keep_waiting(song_id, look_up, may_start)
+            await anyio.sleep(0.2)
+
+        job = self._job(song_id, look_up)
+        # The download goes on when the player hangs up: the next try then finds the song.
         await asyncio.wait([job], timeout=None if peek else QUIET_SECONDS)
         if not job.done():
-            return self._keep_waiting(job)
+            return self._keep_waiting(song_id, look_up, may_start)
         try:
             return song_file(job.result())
         except DownloadFailed as error:
             return subsonic.failed(fmt, 70, str(error))
 
-    async def get(self, song_id: str, look_up, cover) -> Path:
+    async def get(self, song_id: str, look_up) -> Path:
         """The file, downloaded first when it is not here yet."""
         path = self.find(song_id)
-        return path or await asyncio.shield(self._job(song_id, look_up, cover))
+        return path or await asyncio.shield(self._job(song_id, look_up))
 
-    def _job(self, song_id: str, look_up, cover) -> asyncio.Task[Path]:
+    def _job(self, song_id: str, look_up) -> asyncio.Task[Path]:
         job = self._jobs.get(song_id)
         if job is None:
-            job = asyncio.create_task(self._run(song_id, look_up, cover))
+            job = asyncio.create_task(self._run(song_id, look_up))
             # The player may be gone by the time it fails, and then nobody asks for the error.
             job.add_done_callback(lambda done: done.cancelled() or done.exception())
             self._jobs[song_id] = job
         return job
 
-    def _keep_waiting(self, job: asyncio.Task[Path]) -> Response:
+    def _keep_waiting(self, song_id: str, look_up, may_start: Callable[[], bool]) -> Response:
         """An ID3 tag of only padding, which players skip, followed by the song."""
-        seconds = int(self._timeout) + 10
+        seconds = MAX_HOLD_SECONDS + int(self._timeout) + 10
 
         async def body():
             left = seconds * PADDING_PER_SECOND
             yield b"ID3\x04\x00\x00" + bytes((left >> shift) & 0x7F for shift in (21, 14, 7, 0))
-            while not job.done():
+            job = None
+            while job is None or not job.done():
+                if job is None and (song_id in self._jobs or may_start()):
+                    job = asyncio.create_task(self.get(song_id, look_up))
+                    job.add_done_callback(lambda done: done.cancelled() or done.exception())
                 # Keep the last block back, so the tag never ends before the song is ready.
                 if left > PADDING_PER_SECOND:
                     yield bytes(PADDING_PER_SECOND)
                     left -= PADDING_PER_SECOND
-                await asyncio.wait([job], timeout=1)
+                if job:
+                    await asyncio.wait([job], timeout=1)
+                else:
+                    await anyio.sleep(1)
             # When the download failed, the player gets a broken answer and reports an error.
             path = job.result()
             yield bytes(left)
@@ -215,7 +215,7 @@ class Downloads:
 
     # --- Downloading ---
 
-    async def _run(self, song_id: str, look_up, cover) -> Path:
+    async def _run(self, song_id: str, look_up) -> Path:
         started = time.monotonic()
         name = song_id
         try:
@@ -224,7 +224,7 @@ class Downloads:
                     song = await look_up()
                     name = f"{song['artist']} - {song['title']}"
                     log.info("%s: looking for it on Soulseek", name)
-                    path = await self._download(song_id, name, song, cover)
+                    path = await self._download(song_id, name, song)
             log.info("%s: ready after %.0fs", name, time.monotonic() - started)
             return path
         except TimeoutError:
@@ -234,9 +234,8 @@ class Downloads:
         except MusicBrainzError as error:
             reason = f"MusicBrainz did not answer ({error})"
         except OSError as error:
-            full = error.errno in {errno.ENOSPC, errno.EDQUOT}
-            reason = DISK_FULL if full else f"The song could not be saved ({error.strerror})"
-            log.error("%s: %s", "DISK FULL" if full else "COULD NOT SAVE THE SONG", error)
+            log.error("CANNOT READ slskd's downloads: %s", error)
+            reason = f"The song could not be read ({error.strerror})"
         except Exception as error:
             log.exception("%s: something went wrong", name)
             reason = f"The download failed ({type(error).__name__})"
@@ -246,7 +245,7 @@ class Downloads:
         self._failures[song_id] = (time.monotonic(), reason)
         raise DownloadFailed(reason)
 
-    async def _download(self, song_id: str, name: str, song: dict, cover) -> Path:
+    async def _download(self, song_id: str, name: str, song: dict) -> Path:
         self._check_space()
         found: list[Candidate] = []
         for query in queries(song):
@@ -260,18 +259,23 @@ class Downloads:
             raise DownloadFailed("Nobody on Soulseek shares this song right now")
 
         for number, candidate in enumerate(found[: self._tries], 1):
-            self._check_space(candidate.size)
-            log.info("%s: try %d, %s from %s", name, number, candidate.name, candidate.username)
             try:
-                source = await self._fetch(candidate)
-                return await self._take(source, song_id, candidate, song, cover)
+                # slskd would download it again, under another name.
+                path = await asyncio.to_thread(self._locate, candidate)
+                if path:
+                    log.info("%s: try %d, %s was downloaded before", name, number, candidate.name)
+                else:
+                    self._check_space(candidate.size)
+                    who = candidate.username
+                    log.info("%s: try %d, %s from %s", name, number, candidate.name, who)
+                    path = await self._fetch(candidate)
+                return await self._use(path, song_id, song)
             except (SlskdError, tags.BadFile) as error:
                 log.warning("%s: try %d did not work: %s", name, number, error)
         raise DownloadFailed("None of the downloads worked")
 
-    async def _fetch(self, candidate: Candidate) -> tuple[Path, float]:
-        """Have slskd download the file. Gives its place and when the download started."""
-        started = time.time()
+    async def _fetch(self, candidate: Candidate) -> Path:
+        """Have slskd download the file. Gives its place."""
         await self._slskd.download(candidate.username, candidate.filename, candidate.size)
         transfer = None
         received, progress_at = 0, time.monotonic()
@@ -299,7 +303,7 @@ class Downloads:
         for _ in range(10):
             path = await asyncio.to_thread(self._locate, candidate)
             if path:
-                return path, started
+                return path
             await anyio.sleep(0.5)
         raise DownloadFailed(
             "slskd downloaded the song, but the proxy can't find it. Check SLSKD_DOWNLOADS"
@@ -323,57 +327,27 @@ class Downloads:
                         found.append((about.st_mtime, path))
         return max(found)[1] if found else None
 
-    async def _take(
-        self, source: tuple[Path, float], song_id: str, candidate: Candidate, song: dict, cover
-    ) -> Path:
-        """Move the file to the songs folder, checked and with the right tags."""
-        path, started = source
-        part = self._songs / f"{song_id}.part.{candidate.format}"
-        final = self._songs / f"{song_id}.{candidate.format}"
+    async def _use(self, path: Path, song_id: str, song: dict) -> Path:
+        """Check the file and remember where it is. It stays as and where slskd put it."""
+        await asyncio.to_thread(
+            tags.check, path, song.get("duration"), self._wishes.length_tolerance
+        )
+        self._places[song_id] = str(path.relative_to(self._slskd_folder))
+        part = self._notes.with_suffix(".part")
         try:
-            await asyncio.to_thread(self._copy, path, part, started)
-            await asyncio.to_thread(
-                tags.check, part, song.get("duration"), self._wishes.length_tolerance
-            )
-            picture = None
-            with anyio.move_on_after(5):
-                try:
-                    picture = await cover()
-                except MusicBrainzError as error:
-                    log.info("Saving %s without a new cover: %s", part.name, error)
-            await asyncio.to_thread(tags.write, part, song, picture)
-            part.replace(final)
-            return final
-        finally:
-            part.unlink(missing_ok=True)
-
-    def _copy(self, path: Path, part: Path, started: float) -> None:
-        try:
-            shutil.copyfile(path, part)
-        finally:
-            # Also when it failed. Otherwise each new try leaves another copy in slskd's folder.
-            self._remove_source(path, started)
-
-    def _remove_source(self, path: Path, started: float) -> None:
-        """Delete slskd's copy, but never a file that was there before this download."""
-        try:
-            if path.stat().st_ctime < started - 5:
-                return
-            path.unlink()
-            if path.parent != self._slskd_folder:
-                path.parent.rmdir()  # only works when the folder is empty
+            part.write_text(json.dumps(self._places, indent=1))
+            part.replace(self._notes)
         except OSError as error:
-            log.debug("Left something behind in slskd's downloads: %s", error)
+            log.error("Could not save where the downloaded songs are: %s", error)
+        return path
 
 
 def song_file(path: Path) -> Response:
-    # Remember when it was last played. Not at every request: a new date makes a player that
-    # reads the song in parts start over.
-    if time.time() - path.stat().st_mtime > 3600:
-        # Not allowed when the file has another owner, after PROXY_USER was changed.
-        with contextlib.suppress(PermissionError):
-            os.utime(path)
-    return FileResponse(path, media_type=TYPES[path.suffix[1:]])
+    return FileResponse(path, media_type=TYPES[_format(path)])
+
+
+def _format(path: Path) -> str:
+    return path.suffix[1:].lower()
 
 
 async def _quiet(body):

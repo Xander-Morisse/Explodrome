@@ -1,4 +1,4 @@
-"""Keeps a downloaded song: moves it into the music library when it is liked or put in a playlist.
+"""Keeps a downloaded song: copies it into the music library when it is liked or put in a playlist.
 
 Navidrome gives the song an ID of its own once it has noticed the file. The like or the playlist
 change is passed on then, and from that moment requests for the old ID go to the real song.
@@ -12,6 +12,8 @@ import shutil
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+
+import anyio
 
 from . import tags
 from .downloads import DownloadFailed, Downloads
@@ -108,10 +110,11 @@ class Keeper:
             song = await look_up()
             name = f"{song['artist']} - {song['title']}"
             if not self.path(song_id):
-                source = await self._downloads.get(song_id, look_up, cover)
+                source = await self._downloads.get(song_id, look_up)
                 if not self._wishes.get(song_id):
                     return
-                place = await asyncio.to_thread(self._move, source, song)
+                picture = await self._picture(cover)
+                place = await asyncio.to_thread(self._copy, source, song, picture)
                 self._kept[song_id] = {"path": str(place)}
                 self._save()
                 log.info("%s: kept as %s", name, place.relative_to(self._library))
@@ -137,10 +140,10 @@ class Keeper:
                     what,
                     "passed on to Navidrome" if done else "WAS REFUSED by Navidrome",
                 )
-        except (DownloadFailed, MusicBrainzError) as error:
+        except (DownloadFailed, MusicBrainzError, tags.BadFile) as error:
             log.warning("%s: could not be kept. %s", name, error)
         except OSError as error:
-            log.error("%s: COULD NOT BE MOVED to the music library: %s", name, error)
+            log.error("%s: COULD NOT BE COPIED to the music library: %s", name, error)
         except Exception:
             log.exception("%s: something went wrong while keeping it", name)
         finally:
@@ -160,8 +163,18 @@ class Keeper:
             await asyncio.sleep(_LOOK_EVERY_SECONDS)
         return None
 
-    def _move(self, source: Path, song: dict) -> Path:
-        wanted = self._library / f"{file_name(self._pattern, song)}{source.suffix}"
+    async def _picture(self, cover) -> tuple[bytes, str] | None:
+        with anyio.move_on_after(5):
+            try:
+                return await cover()
+            except MusicBrainzError as error:
+                log.info("Keeping a song without a new cover: %s", error)
+        return None
+
+    def _copy(self, source: Path, song: dict, picture: tuple[bytes, str] | None) -> Path:
+        """Put a copy with the right tags in the library. The downloaded file stays as it is."""
+        suffix = source.suffix.lower()
+        wanted = self._library / f"{file_name(self._pattern, song)}{suffix}"
         wanted.parent.mkdir(parents=True, exist_ok=True)
         place, number = wanted, 2
         while place.exists():
@@ -171,12 +184,10 @@ class Keeper:
         part = place.with_name(f".{place.name}.part")
         try:
             shutil.copyfile(source, part)
-            if song.get("track"):
-                tags.write_place(part, source.suffix, song)
+            tags.write(part, suffix, song, picture)
             part.replace(place)
         finally:
             part.unlink(missing_ok=True)
-        source.unlink(missing_ok=True)
         return place
 
     def _save(self) -> None:

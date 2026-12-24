@@ -24,7 +24,7 @@ from .wait_test import WaitTest
 
 log = logging.getLogger("placeholder_name")
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
@@ -61,7 +61,7 @@ def create_app(settings: Settings) -> Starlette:
                 downloads,
                 settings.library_folder,
                 settings.keep_as,
-                settings.songs_folder / "kept.json",
+                settings.data_folder / "kept.json",
             )
             likes = Likes(keeper, musicbrainz, upstream)
             features.append(likes)
@@ -108,11 +108,10 @@ def create_app(settings: Settings) -> Starlette:
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(upstream.report_connection)
             if slskd and downloads:
-                downloads.check_folders()
+                downloads.start()
                 if keeper:
                     keeper.start()
                 tasks.start_soon(slskd.report_connection)
-                tasks.start_soon(downloads.delete_old_songs)
             yield
             tasks.cancel_scope.cancel()
         if keeper:
@@ -144,13 +143,12 @@ def _downloads(settings: Settings, slskd: Slskd) -> Downloads:
     )
     return Downloads(
         slskd,
-        settings.songs_folder,
+        settings.data_folder,
         settings.slskd_folder,
         wishes,
         settings.slskd_tries,
         settings.slskd_stall_seconds,
         settings.slskd_timeout_seconds,
         settings.slskd_downloads_at_once,
-        settings.delete_after_days,
         settings.slskd_min_free_megabytes,
     )

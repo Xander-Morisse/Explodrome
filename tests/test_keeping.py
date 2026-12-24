@@ -90,7 +90,7 @@ def proxy(make_proxy, slskd, flac, own, library, tmp_path, monkeypatch):  # noqa
         slskd_url=slskd.url,
         slskd_api_key="secret",
         slskd_folder=slskd.folder,
-        songs_folder=tmp_path / "songs",
+        data_folder=tmp_path / "songs",
         music_folder="/somewhere",
         library_folder=library,
         **MATCH_ANY_LENGTH,
@@ -111,7 +111,7 @@ def wait_for(condition) -> None:
     raise AssertionError("it did not happen in time")
 
 
-def test_like_moves_the_song_and_reaches_navidrome(proxy, own, library, tmp_path, slskd):  # noqa: F811
+def test_like_copies_the_song_and_reaches_navidrome(proxy, own, library, slskd):  # noqa: F811
     client = proxy()
     played = play(client).content
     assert ask(client, "star", id=ID)["status"] == "ok"
@@ -119,9 +119,13 @@ def test_like_moves_the_song_and_reaches_navidrome(proxy, own, library, tmp_path
     kept = library / "The Band" / "Studio Album" / "02 Nothing Here.flac"
     assert own.changes == [("/rest/star", {"id": "real 02 Nothing Here"})]
     assert list(library.rglob("*.*")) == [kept]
-    assert FLAC(kept)["tracknumber"] == ["2"]
+    audio = FLAC(kept)
+    assert (audio["title"], audio["artist"]) == (["Nothing Here"], ["The Band feat. Guest"])
+    assert (audio["musicbrainz_releasegroupid"], audio["date"]) == ([GROUP], ["1997"])
+    assert (audio["tracknumber"], audio.pictures[0].data) == (["2"], b"picture")
     assert len(slskd.downloads) == 1
-    assert [path.name for path in (tmp_path / "songs").iterdir()] == ["kept.json"]
+    # slskd's file is still there, unchanged.
+    assert [path.read_bytes() for path in slskd.folder.rglob("*.flac")] == [played]
 
     # From now on the old ID means the real song, also after a restart.
     own.changes.clear()
@@ -148,7 +152,7 @@ def test_unlike_in_time_keeps_it_out_of_the_library(proxy, own, library, slskd, 
     client = proxy()
     ask(client, "star", id=ID)
     ask(client, "unstar", id=ID)
-    wait_for(lambda: list((tmp_path / "songs").glob("mb-so-*.flac")))
+    wait_for(lambda: (tmp_path / "songs" / "downloads.json").exists())
     time.sleep(0.3)
     assert list(library.iterdir()) == own.changes == []
 

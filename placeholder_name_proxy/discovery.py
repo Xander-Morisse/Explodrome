@@ -3,6 +3,8 @@
 import json
 import logging
 import re
+import time
+from collections.abc import Callable
 from xml.etree.ElementTree import ParseError
 
 import anyio
@@ -11,7 +13,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import native, subsonic
-from .downloads import Downloads
+from .cache import Cache
+from .downloads import MAX_HOLD_SECONDS, Downloads
 from .musicbrainz import MusicBrainz, MusicBrainzError, NotFound, match_key, parse_id, song_id
 from .upstream import Upstream, edited
 
@@ -41,6 +44,12 @@ EMPTY = {
 }
 
 
+# Start downloading the next search result this long before the current song ends.
+READY_BEFORE_END_SECONDS = 30
+# For songs without a length on MusicBrainz
+USUAL_SONG_SECONDS = 240
+
+
 class Discovery:
     def __init__(
         self,
@@ -60,6 +69,13 @@ class Discovery:
         self._limits = limits
         self._downloads = downloads
         self._running: dict[str, tuple[str, anyio.CancelScope]] = {}
+        # Per user and song: the length, when it was last shown as a search result and not on an
+        # album.
+        self._search_results = Cache(5000, 86400)
+        # Per player: the song it says it is playing, and when it will want the next one.
+        self._playing: dict[tuple[str, str], tuple[str, float]] = {}
+        # Players that name the song they start before they have its sound.
+        self._announcing: set[tuple[str, str]] = set()
 
     async def answer(self, request: Request, endpoint: str) -> Response | None:
         """The proxy's own answer, or None when the request is Navidrome's to answer."""
@@ -70,14 +86,18 @@ class Discovery:
 
         ids = [parsed for _, value in pairs if (parsed := parse_id(_COVER_ID.sub(r"\1", value)))]
         if not ids:
+            if _announced(endpoint, params):
+                self._playing.pop(_player(params), None)
             return None
         fmt = params.get("f", "xml")
         if not await self._upstream.login_ok(params):
             return subsonic.failed(fmt, 40, "Wrong username or password")
+        if (song := _announced(endpoint, params)) and parse_id(song):
+            self._note_playing(params, song)
         if endpoint in EMPTY:
             return subsonic.ok(fmt, **EMPTY[endpoint])
         if endpoint in {"stream", "download"} and ids[0][0] == "so":
-            return await self._play(request, fmt, *ids[0][1:])
+            return await self._play(request, fmt, params, *ids[0][1:])
         try:
             with anyio.fail_after(self._seconds):
                 return await self._item(endpoint, fmt, params, ids[0])
@@ -88,7 +108,9 @@ class Discovery:
             log.warning("MusicBrainz did not answer %s: %s", endpoint, reason)
             return subsonic.failed(fmt, 0, "MusicBrainz did not answer")
 
-    async def _play(self, request: Request, fmt: str, recording: str, group: str) -> Response:
+    async def _play(
+        self, request: Request, fmt: str, params: dict[str, str], recording: str, group: str
+    ) -> Response:
         if self._downloads is None:
             return subsonic.failed(fmt, 70, NO_DOWNLOADS)
         return await self._downloads.play(
@@ -96,8 +118,40 @@ class Discovery:
             fmt,
             song_id(recording, group),
             lambda: self._musicbrainz.song(recording, group),
-            lambda: self._musicbrainz.cover(group, 500),
+            self._turn(params, song_id(recording, group)),
         )
+
+    def _note_playing(self, params: dict[str, str], song: str) -> None:
+        player = _player(params)
+        if self._downloads and self._downloads.find(song) is None:
+            self._announcing.add(player)
+        length = self._search_results.get((player[0], song)) or USUAL_SONG_SECONDS
+        position = params.get("positionMs", "")
+        left = length - (int(position) / 1000 if position.isdigit() else 0)
+        wait = min(max(left - READY_BEFORE_END_SECONDS, 0), MAX_HOLD_SECONDS)
+        self._playing[player] = (song, time.monotonic() + wait)
+
+    def _turn(self, params: dict[str, str], song: str) -> Callable[[], bool]:
+        """Tells when a song may be downloaded.
+
+        Resonus puts all search results in its queue when you click one, and asks for the next one
+        as soon as it has the first. That one is only downloaded when its turn has come.
+        """
+        player = _player(params)
+        current, until = self._playing.get(player, ("", 0.0))
+        shown = self._search_results
+        if (
+            player not in self._announcing
+            or shown.get((player[0], current)) is None
+            or shown.get((player[0], song)) is None
+        ):
+            return lambda: True
+
+        def may_start() -> bool:
+            playing, its_end = self._playing.get(player, (current, until))
+            return playing == song or time.monotonic() >= (its_end if playing == current else until)
+
+        return may_start
 
     async def _item(
         self, endpoint: str, fmt: str, params: dict[str, str], item: tuple[str, ...]
@@ -109,7 +163,10 @@ class Discovery:
                     song = song | self._downloads.details(song["id"])
                 return subsonic.ok(fmt, song=song)
             case "getAlbum", ("al", group):
-                return subsonic.ok(fmt, album=await self._musicbrainz.album(group))
+                album = await self._musicbrainz.album(group)
+                for song in album["song"]:
+                    self._search_results.put((_player(params)[0], song["id"]), None)
+                return subsonic.ok(fmt, album=album)
             case "getArtist", ("ar", artist):
                 return subsonic.ok(fmt, artist=await self._musicbrainz.artist(artist))
             case "getCoverArt", ("al", group) | ("so", _, group):
@@ -207,6 +264,8 @@ class Discovery:
         results = await self._outside(params.get("u", ""), _typed(params["query"]), counts)
         for kind, items in results.items():
             found.add(kind, _without(kind, items, found.items(kind)))
+        for song in results.get("song", []):
+            self._search_results.put((_player(params)[0], song["id"]), song.get("duration", 0))
         return edited(answer, found.body())
 
     async def _outside(self, user: str, text: str, counts: dict[str, int]) -> dict[str, list]:
@@ -228,6 +287,19 @@ class Discovery:
         if scope.cancelled_caught and anyio.current_time() >= scope.deadline:
             log.warning("MusicBrainz was too slow: showing what was found in time")
         return results
+
+
+def _player(params: dict[str, str]) -> tuple[str, str]:
+    return params.get("u") or params.get("apiKey", ""), params.get("c", "")
+
+
+def _announced(endpoint: str, params: dict[str, str]) -> str:
+    """The song that the player says it is playing now."""
+    if endpoint == "scrobble" and params.get("submission") == "false":
+        return params.get("id", "")
+    if endpoint == "reportPlayback" and params.get("state") in {"starting", "playing"}:
+        return params.get("mediaId", "")
+    return ""
 
 
 def _typed(query: str) -> str:

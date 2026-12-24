@@ -1,6 +1,5 @@
 """Playing a MusicBrainz song, with a stand-in for slskd that "downloads" real audio files."""
 
-import errno
 import os
 import shutil
 import subprocess
@@ -10,13 +9,11 @@ from pathlib import Path
 
 import pytest
 from conftest import serve
-from mutagen.flac import FLAC
-from mutagen.mp3 import MP3
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
-from test_musicbrainz import COVER_SONG, GROUP, LOGIN, SONG, FakeMusicBrainz
+from test_musicbrainz import GROUP, LOGIN, SEARCH, SONG, FakeMusicBrainz
 
 from placeholder_name_proxy import downloads
 from placeholder_name_proxy.matching import Wishes, candidates, queries
@@ -172,7 +169,7 @@ def make(make_proxy, slskd, tmp_path):
             "slskd_url": slskd.url,
             "slskd_api_key": "secret",
             "slskd_folder": slskd.folder,
-            "songs_folder": tmp_path / "songs",
+            "data_folder": tmp_path / "songs",
         }
         return make_proxy(**defaults | MATCH_ANY_LENGTH | settings)
 
@@ -190,7 +187,7 @@ def offer(slskd: FakeSlskd, name: str, audio: bytes, user: str = "sharer", **det
     return _user(user, _file(path, len(audio), **details))
 
 
-def test_plays_a_song_that_is_not_in_the_library(make, slskd, flac, tmp_path):
+def test_plays_a_song_that_is_not_in_the_library(make, slskd, flac):
     slskd.responses = [
         offer(slskd, "02 - Nothing Here.mp3", TONE, "mp3 user", bitRate=320),
         offer(slskd, "02 - The Band - Nothing Here.flac", flac, "flac user & co"),
@@ -201,14 +198,10 @@ def test_plays_a_song_that_is_not_in_the_library(make, slskd, flac, tmp_path):
     assert slskd.searches == ["the band nothing here"]
     assert slskd.deleted_searches == 1
 
-    stored = tmp_path / "songs" / f"{ID}.flac"
-    assert stored.read_bytes() == answer.content
-    audio = FLAC(stored)
-    assert (audio["title"], audio["artist"]) == (["Nothing Here"], ["The Band feat. Guest"])
-    assert (audio["musicbrainz_releasegroupid"], audio["date"]) == ([GROUP], ["1997"])
-    assert audio.pictures[0].data == b"picture"
-    # slskd's own copy and its empty folder are gone.
-    assert list(slskd.folder.iterdir()) == []
+    # The file stays as and where slskd put it, also after a restart of the proxy.
+    stored = slskd.folder / "Studio Album" / "02 - The Band - Nothing Here.flac"
+    assert stored.read_bytes() == answer.content == flac
+    assert play(make()).content == flac
 
     # The second time, the song is here already, and the player can skip through it.
     part = play(proxy, range="bytes=100-199")
@@ -219,7 +212,7 @@ def test_plays_a_song_that_is_not_in_the_library(make, slskd, flac, tmp_path):
     assert details["song"]["size"] == len(answer.content)
 
 
-def test_keeps_the_player_waiting_with_padding(make, slskd, monkeypatch, tmp_path):
+def test_keeps_the_player_waiting_with_padding(make, slskd, monkeypatch):
     monkeypatch.setattr(downloads, "QUIET_SECONDS", 0.3)
     slskd.seconds = 2
     slskd.responses = [offer(slskd, "Nothing Here.mp3", TONE, bitRate=320)]
@@ -228,10 +221,8 @@ def test_keeps_the_player_waiting_with_padding(make, slskd, monkeypatch, tmp_pat
     with proxy.stream("GET", "/rest/stream", params=LOGIN | {"id": ID}, timeout=30) as answer:
         assert time.monotonic() - started < 1.5
         body = answer.read()
-    stored = (tmp_path / "songs" / f"{ID}.mp3").read_bytes()
     size = sum(byte << shift for byte, shift in zip(body[6:10], (21, 14, 7, 0), strict=True))
-    assert body[:3] == b"ID3" and body[10 + size :] == stored
-    assert MP3(tmp_path / "songs" / f"{ID}.mp3").tags["TPE1"].text == ["The Band feat. Guest"]
+    assert body[:3] == b"ID3" and body[10 + size :] == TONE
 
 
 def test_download_goes_on_when_the_player_hangs_up(make, slskd, flac):
@@ -258,30 +249,11 @@ def test_tries_the_next_person(make, slskd, flac):
     assert slskd.cancelled == ["offline", "stuck"]
 
 
-def test_a_missing_cover_does_not_matter(make, slskd, flac):
-    slskd.responses = [offer(slskd, "Nothing Here.flac", flac)]
-    answer = play(make(covers_url="http://127.0.0.1:1"))
-    assert answer.headers["content-type"] == "audio/flac"
-
-
-def test_a_full_disk_leaves_nothing_behind(make, slskd, flac, tmp_path, monkeypatch, caplog):
-    def full(source, target):
-        Path(target).write_bytes(b"half a song")
-        raise OSError(errno.ENOSPC, "No space left on device", str(target))
-
-    monkeypatch.setattr(downloads.shutil, "copyfile", full)
-    slskd.responses = [offer(slskd, "Nothing Here.flac", flac)]
-    error = play(make()).json()["subsonic-response"]["error"]
-    assert error["message"] == "The server's disk is full"
-    assert list((tmp_path / "songs").iterdir()) == list(slskd.folder.iterdir()) == []
-    assert "DISK FULL: [Errno 28]" in caplog.text and "Traceback" not in caplog.text
-
-
 def test_downloads_nothing_when_a_disk_is_almost_full(make, slskd, caplog):
     error = play(make(slskd_min_free_megabytes=1e12)).json()["subsonic-response"]["error"]
     assert error["message"] == "The server's disk is full"
     assert slskd.searches == slskd.downloads == []
-    assert "SONGS_FOLDER" in caplog.text
+    assert "DISK FULL" in caplog.text
 
 
 def test_older_slskd_without_batches(make, slskd, flac):
@@ -305,13 +277,13 @@ def test_needs_a_login(make, slskd):
     assert slskd.searches == []
 
 
-def test_files_that_were_there_before_stay(make, slskd, flac):
-    older = slskd.folder / "mine" / "Nothing Here.flac"
+def test_uses_a_file_that_slskd_has_already(make, slskd, flac):
+    older = slskd.folder / "mine" / "Nothing Here_123.flac"
     older.parent.mkdir()
-    older.write_bytes(b"mine")
+    older.write_bytes(flac)
     slskd.responses = [offer(slskd, "Nothing Here.flac", flac)]
-    play(make())
-    assert older.read_bytes() == b"mine"
+    assert play(make()).content == older.read_bytes() == flac
+    assert slskd.downloads == []
 
 
 def test_two_players_share_one_download(make, slskd, flac):
@@ -328,16 +300,41 @@ def test_two_players_share_one_download(make, slskd, flac):
     assert len(slskd.downloads) == 1
 
 
-def test_songs_are_deleted_some_days_after_the_last_play(make, tmp_path):
-    folder = tmp_path / "songs"
-    folder.mkdir()
-    old, new, other = folder / f"{ID}.flac", folder / f"mb-so-{COVER_SONG}.mp3", folder / "x.flac"
-    for path, days in ((old, 3), (new, 1), (other, 9)):
-        path.write_bytes(b"x")
-        os.utime(path, (time.time() - days * 86400,) * 2)
-    make(delete_after_days=2)
-    time.sleep(0.3)
-    assert (old.exists(), new.exists(), other.exists()) == (False, True, True)
+def test_plays_songs_that_older_versions_saved(make, slskd, tmp_path):
+    old = tmp_path / "songs" / f"{ID}.flac"
+    old.parent.mkdir()
+    old.write_bytes(b"old song")
+    os.utime(old, (0, 0))
+    assert play(make()).content == b"old song"
+    assert slskd.searches == [] and old.exists()
+
+
+def test_only_downloads_the_search_result_that_was_clicked(make, slskd, flac, monkeypatch):
+    monkeypatch.setattr(downloads, "QUIET_SECONDS", 0.5)
+    slskd.responses = [
+        offer(slskd, "The Band - Nothing Here.flac", flac),
+        offer(slskd, "Cover Band - Nothing Here.flac", flac, "other"),
+    ]
+    proxy = make()
+    songs = proxy.get("/rest/search3", params=SEARCH).json()["subsonic-response"]
+    clicked, following = [song["id"] for song in songs["searchResult3"]["song"]][:2]
+
+    def report(song):
+        proxy.get("/rest/reportPlayback", params=LOGIN | {"mediaId": song, "state": "starting"})
+
+    report(clicked)
+    assert play(proxy, clicked).content.endswith(flac)
+    assert "error" in play(proxy, following, range="bytes=0-1").json()["subsonic-response"]
+    # What Resonus does: it asks for the next song at once, and plays it later.
+    answers = []
+    thread = threading.Thread(target=lambda: answers.append(play(proxy, following)))
+    thread.start()
+    time.sleep(1.5)
+    assert slskd.searches == ["the band nothing here"]
+    report(following)
+    thread.join()
+    assert answers[0].content.endswith(flac)
+    assert slskd.searches == ["the band nothing here", "cover band nothing here"]
 
 
 def test_reports_the_connection(make, caplog):
