@@ -41,6 +41,14 @@ def write(path: Path, song: dict, cover: tuple[bytes, str] | None) -> None:
         _write_mp3(path, values, cover)
 
 
+def write_place(path: Path, suffix: str, song: dict) -> None:
+    """Add the track and disc number, which are only looked up for songs that are kept."""
+    audio = FLAC(path) if suffix == ".flac" else EasyMP3(path)
+    audio["tracknumber"] = str(song["track"])
+    audio["discnumber"] = str(song.get("discNumber", 1))
+    audio.save()
+
+
 def _write_flac(path: Path, values: dict[str, str], cover: tuple[bytes, str] | None) -> None:
     audio = FLAC(path)
     if audio.tags is not None:

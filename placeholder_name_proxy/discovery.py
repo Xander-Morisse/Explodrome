@@ -17,7 +17,7 @@ from .upstream import Upstream, edited
 
 log = logging.getLogger("placeholder_name.discovery")
 
-NOT_OWNED = "This only works for music in your library"
+NOT_OWNED = "This does not work for music that is not in your library"
 NO_DOWNLOADS = "This song is not in your library, and slskd is not set up"
 # Songs first: when time runs out, what was already found is still shown.
 ORDER = ("song", "album", "artist")

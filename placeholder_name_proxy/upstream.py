@@ -1,6 +1,7 @@
 """Forwards requests to Navidrome without changing them."""
 
 import logging
+from urllib.parse import urlencode
 
 import anyio
 import httpx
@@ -75,11 +76,15 @@ class Upstream:
         path = self._base.raw_path.rstrip(b"/") + raw_path
         return self._base.copy_with(raw_path=path + (b"?" + query if query else b""))
 
-    def _build(self, request: Request, *, plain: bool = False) -> httpx.Request:
+    def _build(
+        self, request: Request, *, plain: bool = False, form: list[tuple[str, str]] | None = None
+    ) -> httpx.Request:
         dropped = HOP_BY_HOP | UNTRUSTED | _connection_tokens(request.headers.get("connection", ""))
         dropped = dropped | {"host"}
         if plain:
             dropped = dropped | {"accept-encoding"}
+        if form is not None:
+            dropped = dropped | {"content-length", "content-type"}
         headers = [(k, v) for k, v in request.headers.raw if k.decode("latin-1") not in dropped]
         if plain:
             headers.append((b"accept-encoding", b"identity"))
@@ -91,6 +96,12 @@ class Upstream:
         ):
             if value and name not in request.headers:
                 headers.append((name.encode(), value.encode("latin-1")))
+        if form is not None:
+            headers.append((b"content-type", b"application/x-www-form-urlencoded"))
+            path = request.url.path.encode()
+            return self._client.build_request(
+                "POST", self._url(path, b""), headers=headers, content=urlencode(form)
+            )
         has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
         raw_path = request.scope.get("raw_path") or request.url.path.encode()
         return self._client.build_request(
@@ -100,10 +111,12 @@ class Upstream:
             content=request.stream() if has_body else None,
         )
 
-    async def forward(self, request: Request) -> Response:
-        """Relay the request and stream the answer back."""
+    async def forward(
+        self, request: Request, form: list[tuple[str, str]] | None = None
+    ) -> Response:
+        """Relay the request and stream the answer back. A form replaces all its parameters."""
         try:
-            answer = await self._client.send(self._build(request), stream=True)
+            answer = await self._client.send(self._build(request, form=form), stream=True)
         except httpx.TransportError as error:
             return _unreachable(error)
 
@@ -121,13 +134,17 @@ class Upstream:
         return response
 
     async def fetch(
-        self, request: Request, path: str | None = None, query: str = ""
+        self,
+        request: Request,
+        path: str | None = None,
+        query: str = "",
+        form: list[tuple[str, str]] | None = None,
     ) -> httpx.Response | Response:
         """Relay the request and return the whole, uncompressed answer so it can be edited.
 
         With a path, ask for that instead, with the login that the request came with.
         """
-        outgoing = self._build(request, plain=True)
+        outgoing = self._build(request, plain=True, form=form)
         if path:
             outgoing.url = self._url(path.encode(), query.encode())
         try:
@@ -137,6 +154,10 @@ class Upstream:
 
     async def login_ok(self, params: dict[str, str]) -> bool:
         """Whether Navidrome accepts the Subsonic login in these parameters."""
+        return await self.ask(params, "ping") is not None
+
+    async def ask(self, params: dict[str, str], endpoint: str, **extra: str) -> dict | None:
+        """Navidrome's answer to a request of our own with this login, or None when it fails."""
         login = {k: params[k] for k in ("u", "p", "t", "s", "apiKey") if k in params}
         login |= {
             "v": params.get("v", "1.16.1"),
@@ -145,10 +166,25 @@ class Upstream:
         }
         try:
             # POST keeps the login out of Navidrome's request log.
-            answer = await self._client.post(self._url(b"/rest/ping.view", b""), data=login)
-            return answer.json()["subsonic-response"]["status"] == "ok"
+            url = self._url(f"/rest/{endpoint}.view".encode(), b"")
+            answer = await self._client.post(url, data=login | extra)
+            content = answer.json()["subsonic-response"]
+            return content if content["status"] == "ok" else None
         except (httpx.TransportError, ValueError, KeyError, TypeError):
-            return False
+            return None
+
+    async def send(
+        self, method: str, path: str, headers: dict[str, str], body: dict | None = None
+    ) -> httpx.Response | None:
+        """A request of our own to Navidrome's own API, or None when it fails."""
+        path, _, query = path.partition("?")
+        try:
+            answer = await self._client.request(
+                method, self._url(path.encode(), query.encode()), headers=headers, json=body
+            )
+        except httpx.TransportError:
+            return None
+        return answer if answer.is_success else None
 
 
 def edited(answer: httpx.Response, body: bytes) -> Response:

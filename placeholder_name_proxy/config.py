@@ -6,6 +6,8 @@ from typing import Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
+from .keeper import FIELDS
+
 
 class Settings(BaseSettings):
     navidrome_url: str = "http://navidrome:4533"
@@ -41,6 +43,9 @@ class Settings(BaseSettings):
     slskd_downloads_at_once: int = Field(3, ge=1)
     slskd_folder: Path = Path("/slskd-downloads")
     songs_folder: Path = Path("/songs")
+    music_folder: str = ""
+    library_folder: Path = Path("/music")
+    keep_as: str = "{artist}/{album}/{track} {title}"
     delete_after_days: float = Field(7, gt=0)
 
     wait_test: bool = False
@@ -67,6 +72,18 @@ class Settings(BaseSettings):
         if not parts or not set(parts) <= {"flac", "mp3"}:
             raise ValueError("must be flac, mp3 or both, with the best one first")
         return ",".join(parts)
+
+    @field_validator("keep_as")
+    @classmethod
+    def _check_pattern(cls, value: str) -> str:
+        try:
+            value.format(**dict.fromkeys(FIELDS, ""))
+        except (KeyError, ValueError, IndexError) as error:
+            names = ", ".join(f"{{{name}}}" for name in FIELDS)
+            raise ValueError(f"can only use {names}") from error
+        if "{title}" not in value.rpartition("/")[2]:
+            raise ValueError("must have {title} in the last part")
+        return value
 
     @field_validator("log_level")
     @classmethod

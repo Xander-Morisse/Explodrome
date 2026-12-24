@@ -4,9 +4,9 @@ A proxy between an OpenSubsonic player, such as Resonus, and Navidrome. The goal
 songs you don't own, download them through slskd when you play them, and delete them later
 unless you like them or add them to a playlist.
 
-**Current state: step 3.** When a search finds nothing in your library, the proxy shows songs,
+**Current state: step 4.** When a search finds nothing in your library, the proxy shows songs,
 albums and artists from MusicBrainz. Playing such a song downloads it through slskd. It is
-deleted some days after you last played it. Keeping it with a like or a playlist comes next.
+deleted some days after you last played it, unless you like it or add it to a playlist.
 
 ## Start it
 
@@ -81,6 +81,17 @@ delete there, set `PROXY_USER` in `.env` to the folder's owner, as shown by `ls 
 **The first play takes a while**, sometimes more than a minute. The proxy searches Soulseek, picks a
 file with the right name and length, and downloads all of it before the music starts. You can skip
 through the song from the second play on. The log shows each step.
+
+## Keep a song
+
+Like a song or add it to a playlist, and the proxy moves it into your music library. This also
+works for a song that you have not played yet. Navidrome notices the new file within seconds, and
+then the proxy passes on the like or the playlist change. A song that you kept stays when you
+unlike it later. Whole albums and artists can't be kept at once.
+
+Set `MUSIC_FOLDER` in `.env` to Navidrome's music folder on the server. `PROXY_USER` has to be
+able to write there and in slskd's download folder. `KEEP_AS` in `docker-compose.yml` decides the
+folders and names of kept songs.
 
 ## Run the wait test
 

@@ -15,6 +15,7 @@ services:
     volumes:
       - songs:/songs # downloaded songs, until they are deleted
       - ${SLSKD_DOWNLOADS:-./slskd-downloads}:/slskd-downloads
+      - ${MUSIC_FOLDER:-./music}:/music # your music library, for songs that you keep
     environment:
       # General
       - NAVIDROME_URL=${NAVIDROME_URL:-http://host.docker.internal:4533}
@@ -35,7 +36,9 @@ services:
       # slskd: downloads a song when you play it
       - SLSKD_URL=${SLSKD_URL:-} # empty: no downloads
       - SLSKD_API_KEY=${SLSKD_API_KEY:-}
-      - DELETE_AFTER_DAYS=7 # days after the last play
+      - DELETE_AFTER_DAYS=7 # days after the last play. Not for songs that you like or put in a playlist
+      - MUSIC_FOLDER=${MUSIC_FOLDER:-} # empty: songs can't be kept
+      - KEEP_AS={artist}/{album}/{track} {title} # where a kept song goes. Also: {year}
       - SLSKD_FORMATS=flac,mp3 # best first
       - SLSKD_MIN_MP3_KBPS=256
       - SLSKD_MAX_MEGABYTES=150 # bigger files are skipped

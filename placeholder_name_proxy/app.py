@@ -12,6 +12,8 @@ from starlette.routing import Route
 from .config import Settings
 from .discovery import Discovery
 from .downloads import Downloads
+from .keeper import Keeper
+from .likes import Likes
 from .matching import Wishes
 from .musicbrainz import MusicBrainz
 from .native import target_of
@@ -22,14 +24,14 @@ from .wait_test import WaitTest
 
 log = logging.getLogger("placeholder_name")
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
 def create_app(settings: Settings) -> Starlette:
     upstream = Upstream(settings.navidrome_url, settings.connect_timeout_seconds)
     # Asked in this order. The first one with an answer wins; otherwise Navidrome answers.
-    features: list[WaitTest | Discovery] = []
+    features: list[WaitTest | Likes | Discovery] = []
     if settings.wait_test:
         features.append(
             WaitTest(
@@ -39,7 +41,7 @@ def create_app(settings: Settings) -> Starlette:
                 settings.wait_test_reset_seconds,
             )
         )
-    musicbrainz = slskd = downloads = None
+    musicbrainz = slskd = downloads = keeper = likes = None
     if settings.musicbrainz != "off":
         contact = settings.musicbrainz_contact.strip()
         musicbrainz = MusicBrainz(
@@ -54,6 +56,15 @@ def create_app(settings: Settings) -> Starlette:
         if settings.slskd_url:
             slskd = Slskd(settings.slskd_url, settings.slskd_api_key, settings.slskd_search_seconds)
             downloads = _downloads(settings, slskd)
+        if downloads and settings.music_folder:
+            keeper = Keeper(
+                downloads,
+                settings.library_folder,
+                settings.keep_as,
+                settings.songs_folder / "kept.json",
+            )
+            likes = Likes(keeper, musicbrainz, upstream)
+            features.append(likes)
         limits = {
             "song": settings.musicbrainz_songs,
             "album": settings.musicbrainz_albums,
@@ -81,6 +92,8 @@ def create_app(settings: Settings) -> Starlette:
                     response = await feature.answer_native(request, *target)
                 if response is not None:
                     return response
+        elif likes and (response := await likes.add_on_web_page(request)) is not None:
+            return response
         return await upstream.forward(request)
 
     async def health(_: Request) -> Response:
@@ -96,10 +109,14 @@ def create_app(settings: Settings) -> Starlette:
             tasks.start_soon(upstream.report_connection)
             if slskd and downloads:
                 downloads.check_folders()
+                if keeper:
+                    keeper.start()
                 tasks.start_soon(slskd.report_connection)
                 tasks.start_soon(downloads.delete_old_songs)
             yield
             tasks.cancel_scope.cancel()
+        if keeper:
+            await keeper.close()
         if slskd and downloads:
             await downloads.close()
             await slskd.close()

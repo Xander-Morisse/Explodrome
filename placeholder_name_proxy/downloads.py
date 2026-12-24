@@ -128,28 +128,37 @@ class Downloads:
     ) -> Response:
         """The song. When it is not here yet, download it while the player waits."""
         if path := self.find(song_id):
-            return _file(path)
+            return song_file(path)
         if request.method == "HEAD":
             return Response(media_type=TYPES[self._wishes.formats[0]])
         failed_at, reason = self._failures.get(song_id, (-1e9, ""))
         if time.monotonic() - failed_at < REMEMBER_FAILURE_SECONDS:
             return subsonic.failed(fmt, 70, reason)
 
-        job = self._jobs.get(song_id)
-        if job is None:
-            job = asyncio.create_task(self._run(song_id, look_up, cover))
-            # The player may be gone by the time it fails, and then nobody asks for the error.
-            job.add_done_callback(lambda done: done.cancelled() or done.exception())
-            self._jobs[song_id] = job
+        job = self._job(song_id, look_up, cover)
         # The download goes on when the player hangs up: the next try then finds the song.
         peek = _PEEK.fullmatch(request.headers.get("range", ""))
         await asyncio.wait([job], timeout=None if peek else QUIET_SECONDS)
         if not job.done():
             return self._keep_waiting(job)
         try:
-            return _file(job.result())
+            return song_file(job.result())
         except DownloadFailed as error:
             return subsonic.failed(fmt, 70, str(error))
+
+    async def get(self, song_id: str, look_up, cover) -> Path:
+        """The file, downloaded first when it is not here yet."""
+        path = self.find(song_id)
+        return path or await asyncio.shield(self._job(song_id, look_up, cover))
+
+    def _job(self, song_id: str, look_up, cover) -> asyncio.Task[Path]:
+        job = self._jobs.get(song_id)
+        if job is None:
+            job = asyncio.create_task(self._run(song_id, look_up, cover))
+            # The player may be gone by the time it fails, and then nobody asks for the error.
+            job.add_done_callback(lambda done: done.cancelled() or done.exception())
+            self._jobs[song_id] = job
+        return job
 
     def _keep_waiting(self, job: asyncio.Task[Path]) -> Response:
         """An ID3 tag of only padding, which players skip, followed by the song."""
@@ -318,7 +327,7 @@ class Downloads:
             log.debug("Left something behind in slskd's downloads: %s", error)
 
 
-def _file(path: Path) -> Response:
+def song_file(path: Path) -> Response:
     # Remember when it was last played. Not at every request: a new date makes a player that
     # reads the song in parts start over.
     if time.time() - path.stat().st_mtime > 3600:
