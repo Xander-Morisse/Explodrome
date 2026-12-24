@@ -66,7 +66,9 @@ The proxy then keeps trying until `MUSICBRAINZ_TIMEOUT_SECONDS` and shows what i
 
 ## Run the wait test
 
-1. Search for `wait test` in Resonus. You see songs such as "Wait 15s (silent)".
+1. Search for `wait test` in Resonus, another Subsonic player, or Navidrome's web page at
+   `http://<server>:4544`. You see songs such as "Wait 15s (silent)", and an album with all of
+   them. On the web page, search under Songs or Albums.
 2. Play them one at a time, starting with the shortest. Each one is a 10-second tone.
 3. Run `docker compose logs proxy`. The log says `PLAYER WAITED` or `PLAYER GAVE UP`
    for each try. "Request 2" means the player tried again by itself.

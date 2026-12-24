@@ -67,6 +67,49 @@ def test_search_adds_test_songs_after_own_music(proxy):
     assert len(root.findall(f"{{{NAMESPACE}}}searchResult3/{{{NAMESPACE}}}song")) == 7
 
 
+def test_every_kind_of_subsonic_search_and_page_has_the_test_songs(proxy):
+    def ask(endpoint, **params):
+        answer = proxy.get(f"/rest/{endpoint}", params=LOGIN | {"f": "json"} | params).json()
+        return answer["subsonic-response"]
+
+    found = ask("search2", query="wait test*", artistCount=0)["searchResult2"]
+    assert (len(found["song"]), len(found["album"]), "artist" in found) == (6, 1, False)
+    assert "song" not in ask("search2", query="wait test", songOffset=20)["searchResult2"]
+
+    album = ask("getAlbum", id=found["song"][0]["albumId"])["album"]
+    assert (album["id"], album["song"]) == (found["album"][0]["id"], found["song"])
+    artist = ask("getArtist", id=album["artistId"])["artist"]
+    assert artist["album"][0]["id"] == album["id"]
+    assert ask("getMusicDirectory", id=artist["id"])["directory"]["child"][0]["id"] == album["id"]
+    assert ask("getMusicDirectory", id=album["id"])["directory"]["child"] == found["song"]
+    assert ask("star", id=found["song"][0]["id"])["status"] == "ok"
+    assert ask("getAlbumInfo", id=album["id"])["error"]["code"] == 70
+
+
+def test_web_page_search_and_pages_have_the_test_songs(proxy):
+    def ask(path, token="good", **params):
+        headers = {"x-nd-authorization": f"Bearer {token}"}
+        return proxy.get(f"/api/{path}", params=params, headers=headers)
+
+    songs = ask("song", title="wait test", _start=0, _end=15)
+    assert [song["id"] for song in songs.json()][:1] == ["own"]
+    assert (len(songs.json()), songs.headers["x-total-count"]) == (7, "7")
+    assert songs.headers["x-nd-authorization"] == "Bearer new"
+    assert len(ask("song", title="wait test", _start=15).json()) == 1
+    assert len(ask("song", title="creep").json()) == 1
+
+    album = ask("album", name="Wait Test").json()[1]
+    assert ask(f"album/{album['id']}").json() == album
+    assert ask("song", album_id=album["id"]).json() == songs.json()[1:]
+    artist = ask("artist", name="wait test").json()[1]
+    assert ask(f"artist/{artist['id']}").json() == artist
+    assert ask("album", artist_id=artist["id"]).json() == [album]
+
+    for path, params in (("song", {"title": "wait test"}), (f"album/{album['id']}", {})):
+        answer = ask(path, token="bad", **params)
+        assert (answer.status_code, "wait" in answer.text) == (401, False)
+
+
 def test_normal_search_and_failed_login_get_no_test_songs(proxy):
     normal = proxy.get("/rest/search3", params=SEARCH | {"query": "creep", "f": "json"})
     assert len(normal.json()["subsonic-response"]["searchResult3"]["song"]) == 1

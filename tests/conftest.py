@@ -35,6 +35,16 @@ async def _navidrome(request: Request) -> Response:
         return Response("404 page not found", status_code=404)
     if request.url.path.startswith("/rest/ping"):
         return JSONResponse({"subsonic-response": {"status": "ok" if ok else "failed"}})
+    if request.url.path in {"/api/song", "/api/album", "/api/artist"}:
+        if request.headers.get("x-nd-authorization") != "Bearer good":
+            return JSONResponse({"error": "Not authenticated"}, status_code=401)
+        ids = {"album_id", "artist_id"} & params.keys()
+        nothing = ids or "nothing here" in params.values()
+        own = [] if nothing else [{"id": "own", "title": "Own", "name": "Own"}]
+        headers = {"x-total-count": str(len(own)), "x-nd-authorization": "Bearer new"}
+        return JSONResponse(own, headers=headers)
+    if request.url.path.startswith("/rest/search2"):
+        return JSONResponse({"subsonic-response": {"status": "ok", "searchResult2": {}}})
     if request.url.path.startswith("/rest/search3"):
         if params.get("query") == "nothing here":
             if params.get("f") == "json":

@@ -2,14 +2,15 @@
 
 import json
 import logging
+import re
 from xml.etree.ElementTree import ParseError
 
 import anyio
 import httpx
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
-from . import subsonic
+from . import native, subsonic
 from .musicbrainz import MusicBrainz, MusicBrainzError, NotFound, match_key, parse_id
 from .upstream import Upstream, edited
 
@@ -18,6 +19,10 @@ log = logging.getLogger("placeholder_name.discovery")
 NOT_YET = "This song is not on the server, and downloading does not work yet"
 # Songs first: when time runs out, what was already found is still shown.
 ORDER = ("song", "album", "artist")
+# Navidrome's web page puts the kind of cover in front of the ID, and sometimes a hash behind it.
+_COVER_ID = re.compile(r"(?:mf|al|ar)-(mb-[^_]+)(?:_.*)?")
+# The web page's filters that do not rule out music from outside the library.
+_NEUTRAL = {"_start", "_end", "_sort", "_order", "seed", "missing", "library_id", "role"}
 # Extra details that MusicBrainz music does not have. An empty answer keeps players happy.
 EMPTY = {
     "getArtistInfo": {"artistInfo": {}},
@@ -59,7 +64,7 @@ class Discovery:
         if endpoint in {"search2", "search3"} and self._searchable(params):
             return await self._search(request, params, endpoint[-1])
 
-        ids = [parsed for _, value in pairs if (parsed := parse_id(value))]
+        ids = [parsed for _, value in pairs if (parsed := parse_id(_COVER_ID.sub(r"\1", value)))]
         if not ids:
             return None
         fmt = params.get("f", "xml")
@@ -97,12 +102,71 @@ class Discovery:
         # Playing, liking and playlists need the file. Navidrome must never see these IDs.
         return subsonic.failed(fmt, 70, NOT_YET)
 
+    async def answer_native(self, request: Request, kind: str, item_id: str) -> Response | None:
+        """The same for Navidrome's own API, which its web page uses."""
+        asked = request.query_params
+        text = asked.get(native.SEARCH_FILTERS[kind], "")
+        if item_id:
+            item = parse_id(item_id)
+        elif kind == "song":
+            item = parse_id(asked.get("album_id", ""))
+        elif kind == "album":
+            item = parse_id(asked.get("artist_id", ""))
+        else:
+            item = None
+
+        if item is None:
+            filters = asked.keys() - _NEUTRAL - {native.SEARCH_FILTERS[kind]}
+            if item_id or filters or not native.first_page(request) or not self._long_enough(text):
+                return None
+            return await self._search_native(request, kind, text)
+
+        if item_id:
+            answer = await native.check_login(request, self._upstream, kind)
+        else:
+            answer = await self._upstream.fetch(request)
+        if not isinstance(answer, httpx.Response):
+            return answer
+        try:
+            with anyio.fail_after(self._seconds):
+                if item_id:
+                    return native.page(answer, kind, await self._look_up(item))
+                songs_or_albums = (await self._look_up(item)).get(kind, [])
+                return native.added(answer, kind, songs_or_albums)
+        except NotFound:
+            return JSONResponse({"error": "MusicBrainz does not have this item"}, 404)
+        except (MusicBrainzError, TimeoutError) as error:
+            log.warning("MusicBrainz did not answer: %s", str(error) or "it took too long")
+            return JSONResponse({"error": "MusicBrainz did not answer"}, 504)
+
+    async def _look_up(self, item: tuple[str, ...]) -> dict:
+        look_up = {
+            "so": self._musicbrainz.song,
+            "al": self._musicbrainz.album,
+            "ar": self._musicbrainz.artist,
+        }
+        return await look_up[item[0]](*item[1:])
+
     # --- Searching ---
 
+    def _long_enough(self, text: str) -> bool:
+        return len(_typed(text)) >= self._min_letters
+
+    async def _search_native(self, request: Request, kind: str, text: str) -> Response:
+        answer = await self._upstream.fetch(request)
+        if not isinstance(answer, httpx.Response):
+            return answer
+        own = native.read_list(answer)
+        if own is None or (own and not self._always):
+            return edited(answer, answer.content)
+        # Each open page has its own ID, so two people searching don't stop each other.
+        page = request.headers.get("x-nd-client-unique-id", "")
+        found = await self._outside(f"web {page}", _typed(text), {kind: self._limits[kind]})
+        return native.added(answer, kind, _without(kind, found.get(kind, []), own))
+
     def _searchable(self, params: dict[str, str]) -> bool:
-        text = params.get("query", "").strip().strip('"')
         first_page = all(params.get(f"{kind}Offset", "0") in {"", "0"} for kind in ORDER)
-        return first_page and len(text) >= self._min_letters
+        return first_page and self._long_enough(params.get("query", ""))
 
     async def _search(self, request: Request, params: dict[str, str], version: str) -> Response:
         answer = await self._upstream.fetch(request)
@@ -116,13 +180,16 @@ class Discovery:
         if not found.ok or (not self._always and any(found.items(kind) for kind in ORDER)):
             return unchanged
 
-        text = params["query"].strip().strip('"')
-        for kind, items in (await self._outside(params.get("u", ""), text, params)).items():
-            own = {_key(kind, item) for item in found.items(kind)}
-            found.add(kind, [item for item in items if _key(kind, item) not in own])
+        counts = {}
+        for kind in ORDER:
+            count = params.get(f"{kind}Count", "")
+            counts[kind] = min(int(count) if count.isdigit() else 20, self._limits[kind])
+        results = await self._outside(params.get("u", ""), _typed(params["query"]), counts)
+        for kind, items in results.items():
+            found.add(kind, _without(kind, items, found.items(kind)))
         return edited(answer, found.body())
 
-    async def _outside(self, user: str, text: str, params: dict[str, str]) -> dict[str, list]:
+    async def _outside(self, user: str, text: str, counts: dict[str, int]) -> dict[str, list]:
         """What MusicBrainz finds in time. A newer search by the same user stops this one."""
         results: dict[str, list] = {}
         previous = self._running.get(user)
@@ -131,9 +198,7 @@ class Discovery:
         with anyio.move_on_after(self._seconds) as scope:
             self._running[user] = (text, scope)
             try:
-                for kind in ORDER:
-                    asked = params.get(f"{kind}Count", "")
-                    count = min(int(asked) if asked.isdigit() else 20, self._limits[kind])
+                for kind, count in counts.items():
                     results[kind] = await self._musicbrainz.search(kind, text, count)
             except MusicBrainzError as error:
                 log.warning("MusicBrainz search failed: %s", error)
@@ -145,6 +210,17 @@ class Discovery:
         return results
 
 
+def _typed(query: str) -> str:
+    return query.strip().strip('"*').strip()
+
+
+def _without(kind: str, items: list[dict], own: list[dict]) -> list[dict]:
+    """The items that the library does not have already."""
+    keys = {_key(kind, item) for item in own}
+    return [item for item in items if _key(kind, item) not in keys]
+
+
 def _key(kind: str, item: dict) -> tuple[str, str]:
     name = item.get("title") or item.get("name") or ""
-    return match_key(name, "" if kind == "artist" else item.get("artist", ""))
+    artist = item.get("artist") or item.get("albumArtist") or ""
+    return match_key(name, "" if kind == "artist" else artist)

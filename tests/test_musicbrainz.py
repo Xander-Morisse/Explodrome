@@ -304,3 +304,37 @@ def test_query_is_escaped_and_the_last_word_may_be_unfinished():
         r"(recording:ac\/dc OR artist:ac\/dc) AND (recording:hells OR artist:hells)"
         " AND (recording:be OR recording:be* OR artist:be OR artist:be*)"
     )
+
+
+def test_web_page_search_and_pages_show_musicbrainz(make, fake):
+    proxy = make()
+
+    def ask(path, token="good", **params):
+        headers = {"x-nd-authorization": f"Bearer {token}"}
+        return proxy.get(f"/api/{path}", params=params, headers=headers)
+
+    # Without a login, with own music, or with a filter such as favourites: only Navidrome.
+    assert ask("song", token="bad", title="nothing here").status_code == 401
+    assert ask(f"album/mb-al-{GROUP}", token="bad").status_code == 401
+    assert [s["id"] for s in ask("song", title="own").json()] == ["own"]
+    assert ask("song", title="nothing here", starred="true").json() == []
+    assert ask("song", title="nothing here", _start=15).json() == []
+    assert fake.requests == []
+
+    songs = ask("song", title="nothing here", _start=0, _end=15, _sort="title")
+    assert songs.headers["x-total-count"] == "2"
+    song = songs.json()[0]
+    assert (song["id"], song["artist"]) == (f"mb-so-{SONG}-{GROUP}", "The Band feat. Guest")
+
+    album = ask("album", name="nothing here").json()[0]
+    assert album["id"] == song["albumId"] == f"mb-al-{GROUP}"
+    assert ask(f"album/{album['id']}").json()["songCount"] == 1
+    assert [s["id"] for s in ask("song", album_id=album["id"]).json()] == [song["id"]]
+
+    artist = ask("artist", name="nothing here").json()[0]
+    assert ask(f"artist/{artist['id']}").json()["name"] == "The Band"
+    assert [a["id"] for a in ask("album", artist_id=artist["id"]).json()] == [album["id"]]
+    assert ask(f"album/mb-al-{LIVE_SONG}x").status_code == 418  # not ours, so Navidrome's
+
+    for cover in (f"mf-{song['id']}", f"al-{album['id']}_0"):
+        assert proxy.get("/rest/getCoverArt", params=LOGIN | {"id": cover}).content == b"picture"

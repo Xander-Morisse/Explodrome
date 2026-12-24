@@ -12,6 +12,7 @@ from starlette.routing import Route
 from .config import Settings
 from .discovery import Discovery
 from .musicbrainz import MusicBrainz
+from .native import target_of
 from .subsonic import endpoint_of
 from .upstream import Upstream
 from .wait_test import WaitTest
@@ -64,9 +65,13 @@ def create_app(settings: Settings) -> Starlette:
         )
 
     async def handle(request: Request) -> Response:
-        if endpoint := endpoint_of(request):
+        endpoint, target = endpoint_of(request), target_of(request)
+        if endpoint or target:
             for feature in features:
-                response = await feature.answer(request, endpoint)
+                if endpoint:
+                    response = await feature.answer(request, endpoint)
+                else:
+                    response = await feature.answer_native(request, *target)
                 if response is not None:
                     return response
         return await upstream.forward(request)
