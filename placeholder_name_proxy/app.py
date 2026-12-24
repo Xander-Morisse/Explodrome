@@ -15,7 +15,7 @@ from .config import Settings
 from .upstream import Upstream, edited, subsonic_params
 from .wait_test import NAMESPACE, WaitTest, xml_attributes
 
-log = logging.getLogger("ekos")
+log = logging.getLogger("placeholder_name")
 
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -48,7 +48,7 @@ def create_app(settings: Settings) -> Starlette:
 
     return Starlette(
         routes=[
-            Route("/ekos/health", health),
+            Route("/placeholder-name/health", health),
             Route("/{path:path}", handle, methods=METHODS),
         ],
         lifespan=lifespan,

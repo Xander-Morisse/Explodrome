@@ -8,7 +8,7 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response, StreamingResponse
 
-log = logging.getLogger("ekos.upstream")
+log = logging.getLogger("placeholder_name.upstream")
 
 # Headers that belong to one connection and must not be passed on (RFC 9110, 7.6.1).
 HOP_BY_HOP = {
@@ -91,7 +91,11 @@ class Upstream:
     async def login_ok(self, params: dict[str, str]) -> bool:
         """Whether Navidrome accepts the Subsonic login in these parameters."""
         login = {k: params[k] for k in ("u", "p", "t", "s", "apiKey") if k in params}
-        login |= {"v": params.get("v", "1.16.1"), "c": params.get("c", "ekos-proxy"), "f": "json"}
+        login |= {
+            "v": params.get("v", "1.16.1"),
+            "c": params.get("c", "placeholder-name-proxy"),
+            "f": "json",
+        }
         try:
             # POST keeps the login out of Navidrome's request log.
             answer = await self._client.post(self._url(b"/rest/ping.view", b""), data=login)

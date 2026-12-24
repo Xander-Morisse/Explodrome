@@ -1,28 +1,28 @@
 services:
-  ekos-proxy:
+  placeholder-name-proxy:
     build: .
-    container_name: ekos-proxy
+    container_name: placeholder-name-proxy
     restart: unless-stopped
     ports:
-      - "4544:4544" # left: port on the server, right: EKOS_PORT
+      - "4544:4544" # left: port on the server, right: PLACEHOLDER_NAME_PORT
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       # Where Navidrome runs, seen from this container. This default uses the port that
       # Navidrome publishes on the server.
-      EKOS_NAVIDROME_URL: "http://host.docker.internal:4533"
+      PLACEHOLDER_NAME_NAVIDROME_URL: "http://host.docker.internal:4533"
       # Port the proxy listens on inside the container.
-      EKOS_PORT: "4544"
+      PLACEHOLDER_NAME_PORT: "4544"
       # Seconds to wait for a connection to Navidrome.
-      EKOS_CONNECT_TIMEOUT_SECONDS: "10"
+      PLACEHOLDER_NAME_CONNECT_TIMEOUT_SECONDS: "10"
       # DEBUG, INFO, WARNING or ERROR.
-      EKOS_LOG_LEVEL: "INFO"
+      PLACEHOLDER_NAME_LOG_LEVEL: "INFO"
 
       # Wait test: adds songs that start late on purpose. Turn it off when you are done.
-      EKOS_WAIT_TEST: "true"
+      PLACEHOLDER_NAME_WAIT_TEST: "true"
       # The search that shows the test songs.
-      EKOS_WAIT_TEST_QUERY: "ekos wait test"
+      PLACEHOLDER_NAME_WAIT_TEST_QUERY: "placeholder name wait test"
       # How late the songs start, in whole seconds.
-      EKOS_WAIT_TEST_SECONDS: "5,15,30,60"
+      PLACEHOLDER_NAME_WAIT_TEST_SECONDS: "5,15,30,60"
       # Seconds after a test song became ready before it starts late again.
-      EKOS_WAIT_TEST_RESET_SECONDS: "30"
+      PLACEHOLDER_NAME_WAIT_TEST_RESET_SECONDS: "30"

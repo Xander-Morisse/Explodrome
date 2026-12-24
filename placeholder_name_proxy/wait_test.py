@@ -19,14 +19,14 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 
-log = logging.getLogger("ekos.wait_test")
+log = logging.getLogger("placeholder_name.wait_test")
 
-TONE = files("ekos_proxy").joinpath("tone.mp3").read_bytes()
+TONE = files("placeholder_name_proxy").joinpath("tone.mp3").read_bytes()
 TONE_SECONDS = 10
 PADDING_PER_SECOND = 1024
 MODES = ("silent", "headers", "trickle")
 NAMESPACE = "http://subsonic.org/restapi"
-_ID = re.compile(r"ekos-wait-(silent|headers|trickle)-(\d{1,3})")
+_ID = re.compile(r"placeholder-name-wait-(silent|headers|trickle)-(\d{1,3})")
 _RANGE = re.compile(r"bytes=(\d*)-(\d*)")
 
 
@@ -53,7 +53,11 @@ class WaitTest:
         return bool(match) and int(match[2]) in self._waits
 
     def songs(self) -> list[dict]:
-        return [self.song(f"ekos-wait-{mode}-{wait}") for wait in self._waits for mode in MODES]
+        return [
+            self.song(f"placeholder-name-wait-{mode}-{wait}")
+            for wait in self._waits
+            for mode in MODES
+        ]
 
     def song(self, song_id: str) -> dict:
         mode, wait = self._parse(song_id)
@@ -61,8 +65,8 @@ class WaitTest:
             "id": song_id,
             "isDir": False,
             "title": f"Wait {wait}s ({mode})",
-            "artist": "Ekos wait test",
-            "album": "Ekos wait test",
+            "artist": "PLACEHOLDER NAME wait test",
+            "album": "PLACEHOLDER NAME wait test",
             "duration": TONE_SECONDS,
             "size": len(TONE),
             "suffix": "mp3",

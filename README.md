@@ -1,4 +1,4 @@
-# Ekos proxy
+# PLACEHOLDER NAME proxy
 
 A proxy between an OpenSubsonic player, such as Resonus, and Navidrome. The goal is to find
 songs you don't own, download them through slskd when you play them, and delete them later
@@ -10,7 +10,7 @@ test. It does not search MusicBrainz, use slskd or delete anything yet.
 ## Start it
 
 1. Copy this folder to the server that runs Navidrome.
-2. Check `EKOS_NAVIDROME_URL` in `docker-compose.yml`.
+2. Check `PLACEHOLDER_NAME_NAVIDROME_URL` in `docker-compose.yml`.
 3. Run `docker compose up -d --build`.
 4. In Resonus, add a server with the address `http://<server>:4544` and your normal Navidrome
    login.
@@ -25,9 +25,9 @@ reverse proxy or VPN as Navidrome.
 
 ## Run the wait test
 
-1. Search for `ekos wait test` in Resonus. You see songs such as "Wait 15s (silent)".
+1. Search for `placeholder name wait test` in Resonus. You see songs such as "Wait 15s (silent)".
 2. Play them one at a time, starting with the shortest. Each one is a 10-second tone.
-3. Run `docker compose logs ekos-proxy`. The log says `PLAYER WAITED` or `PLAYER GAVE UP`
+3. Run `docker compose logs placeholder-name-proxy`. The log says `PLAYER WAITED` or `PLAYER GAVE UP`
    for each try. "Request 2" means the player tried again by itself.
 
 | Name | What the player gets while it waits |
@@ -36,7 +36,7 @@ reverse proxy or VPN as Navidrome.
 | headers | The start of the answer, then nothing |
 | trickle | A few empty bytes every second |
 
-Afterwards, set `EKOS_WAIT_TEST` to `"false"` and run `docker compose up -d`.
+Afterwards, set `PLACEHOLDER_NAME_WAIT_TEST` to `"false"` and run `docker compose up -d`.
 
 ## Develop
 

@@ -16,12 +16,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from ekos_proxy.app import create_app
-from ekos_proxy.config import Settings
-from ekos_proxy.wait_test import NAMESPACE, TONE
+from placeholder_name_proxy.app import create_app
+from placeholder_name_proxy.config import Settings
+from placeholder_name_proxy.wait_test import NAMESPACE, TONE
 
 LOGIN = {"u": "listener", "t": "token", "s": "salt", "v": "1.16.1", "c": "test"}
-SEARCH = LOGIN | {"query": "Ekos  Wait Test"}
+SEARCH = LOGIN | {"query": "Placeholder  Name Wait Test"}
 
 
 def _serve(app) -> tuple[str, uvicorn.Server]:
@@ -136,17 +136,17 @@ def test_normal_search_and_failed_login_get_no_test_songs(proxy):
     normal = proxy.get("/rest/search3", params=SEARCH | {"query": "creep", "f": "json"})
     assert len(normal.json()["subsonic-response"]["searchResult3"]["song"]) == 1
     failed = proxy.get("/rest/search3", params=SEARCH | {"t": "wrong", "f": "json"})
-    assert "ekos-wait" not in failed.text
+    assert "placeholder-name-wait" not in failed.text
 
 
 def test_test_song_needs_a_login(proxy):
-    params = LOGIN | {"id": "ekos-wait-silent-1", "t": "wrong", "f": "json"}
+    params = LOGIN | {"id": "placeholder-name-wait-silent-1", "t": "wrong", "f": "json"}
     answer = proxy.get("/rest/stream", params=params)
     assert answer.json()["subsonic-response"]["error"]["code"] == 40
 
 
 def test_song_details(proxy):
-    params = LOGIN | {"id": "ekos-wait-silent-1", "f": "json"}
+    params = LOGIN | {"id": "placeholder-name-wait-silent-1", "f": "json"}
     data = proxy.get("/rest/getSong.view", params=params).json()["subsonic-response"]
     assert data["song"]["title"] == "Wait 1s (silent)"
 
@@ -154,7 +154,7 @@ def test_song_details(proxy):
 @pytest.mark.parametrize("mode", ["silent", "headers", "trickle"])
 def test_song_starts_late_and_is_complete(proxy, mode):
     started = time.monotonic()
-    params = LOGIN | {"id": f"ekos-wait-{mode}-2"}
+    params = LOGIN | {"id": f"placeholder-name-wait-{mode}-2"}
     with proxy.stream("GET", "/rest/stream", params=params) as answer:
         headers_after = time.monotonic() - started
         body = answer.read()
@@ -169,7 +169,7 @@ def test_song_starts_late_and_is_complete(proxy, mode):
 
 def test_retry_joins_the_running_wait_and_gets_its_range(make_proxy, caplog):
     proxy = make_proxy(wait_test=True)
-    params = LOGIN | {"id": "ekos-wait-silent-2"}
+    params = LOGIN | {"id": "placeholder-name-wait-silent-2"}
     started = time.monotonic()
     with pytest.raises(httpx.ReadTimeout):
         proxy.get("/rest/stream", params=params, timeout=1)
@@ -181,7 +181,7 @@ def test_retry_joins_the_running_wait_and_gets_its_range(make_proxy, caplog):
 
 def test_wait_test_can_be_turned_off(make_proxy):
     answer = make_proxy(wait_test=False).get("/rest/search3", params=SEARCH | {"f": "json"})
-    assert "ekos-wait" not in json.dumps(answer.json())
+    assert "placeholder-name-wait" not in json.dumps(answer.json())
 
 
 def test_says_so_when_navidrome_is_down(make_proxy):
