@@ -78,6 +78,10 @@ container. The proxy copies each song out of it and then removes slskd's copy. I
 files that were there before. If the log says that it can't read or
 delete there, set `PROXY_USER` in `.env` to the folder's owner, as shown by `ls -ldn <folder>`.
 
+**Disk space.** Downloaded songs are in a Docker volume, on the disk where Docker keeps its data.
+To use another disk, make a folder there that `PROXY_USER` can write in, and set `SONGS_FOLDER` in
+`.env` to it. If the log says `DISK FULL`, nothing more is downloaded until there is space again.
+
 **The first play takes a while**, sometimes more than a minute. The proxy searches Soulseek, picks a
 file with the right name and length, and downloads all of it before the music starts. You can skip
 through the song from the second play on. The log shows each step.

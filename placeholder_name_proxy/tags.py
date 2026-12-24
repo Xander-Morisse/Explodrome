@@ -35,10 +35,16 @@ def write(path: Path, song: dict, cover: tuple[bytes, str] | None) -> None:
         "musicbrainz_releasegroupid": song.get("albumId", "").removeprefix("mb-al-"),
     }
     values = {key: str(value) for key, value in values.items() if value}
-    if path.suffix == ".flac":
-        _write_flac(path, values, cover)
-    else:
-        _write_mp3(path, values, cover)
+    try:
+        if path.suffix == ".flac":
+            _write_flac(path, values, cover)
+        else:
+            _write_mp3(path, values, cover)
+    except MutagenError as error:
+        # Mutagen hides the reason, such as a full disk, inside its own error.
+        if error.args and isinstance(error.args[0], OSError):
+            raise error.args[0] from error
+        raise BadFile("the tags could not be written") from error
 
 
 def write_place(path: Path, suffix: str, song: dict) -> None:

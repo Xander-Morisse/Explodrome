@@ -1,5 +1,6 @@
 """Playing a MusicBrainz song, with a stand-in for slskd that "downloads" real audio files."""
 
+import errno
 import os
 import shutil
 import subprocess
@@ -261,6 +262,26 @@ def test_a_missing_cover_does_not_matter(make, slskd, flac):
     slskd.responses = [offer(slskd, "Nothing Here.flac", flac)]
     answer = play(make(covers_url="http://127.0.0.1:1"))
     assert answer.headers["content-type"] == "audio/flac"
+
+
+def test_a_full_disk_leaves_nothing_behind(make, slskd, flac, tmp_path, monkeypatch, caplog):
+    def full(source, target):
+        Path(target).write_bytes(b"half a song")
+        raise OSError(errno.ENOSPC, "No space left on device", str(target))
+
+    monkeypatch.setattr(downloads.shutil, "copyfile", full)
+    slskd.responses = [offer(slskd, "Nothing Here.flac", flac)]
+    error = play(make()).json()["subsonic-response"]["error"]
+    assert error["message"] == "The server's disk is full"
+    assert list((tmp_path / "songs").iterdir()) == list(slskd.folder.iterdir()) == []
+    assert "DISK FULL: [Errno 28]" in caplog.text and "Traceback" not in caplog.text
+
+
+def test_downloads_nothing_when_a_disk_is_almost_full(make, slskd, caplog):
+    error = play(make(slskd_min_free_megabytes=1e12)).json()["subsonic-response"]["error"]
+    assert error["message"] == "The server's disk is full"
+    assert slskd.searches == slskd.downloads == []
+    assert "SONGS_FOLDER" in caplog.text
 
 
 def test_older_slskd_without_batches(make, slskd, flac):

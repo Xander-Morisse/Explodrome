@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     slskd_tries: int = Field(4, ge=1)
     slskd_stall_seconds: float = Field(15, gt=0)
     slskd_timeout_seconds: float = Field(180, gt=0, le=3600)
+    slskd_min_free_megabytes: float = Field(1000, ge=0)
     slskd_downloads_at_once: int = Field(3, ge=1)
     slskd_folder: Path = Path("/slskd-downloads")
     songs_folder: Path = Path("/songs")

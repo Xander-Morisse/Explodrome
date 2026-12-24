@@ -152,4 +152,5 @@ def _downloads(settings: Settings, slskd: Slskd) -> Downloads:
         settings.slskd_timeout_seconds,
         settings.slskd_downloads_at_once,
         settings.delete_after_days,
+        settings.slskd_min_free_megabytes,
     )

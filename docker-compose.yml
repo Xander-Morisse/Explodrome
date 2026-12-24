@@ -13,7 +13,7 @@ services:
     extra_hosts:
       - host.docker.internal:host-gateway # lets the proxy reach the server it runs on
     volumes:
-      - songs:/songs # downloaded songs, until they are deleted
+      - ${SONGS_FOLDER:-songs}:/songs # downloaded songs, until they are deleted
       - ${SLSKD_DOWNLOADS:-./slskd-downloads}:/slskd-downloads
       - ${MUSIC_FOLDER:-./music}:/music # your music library, for songs that you keep
     environment:
@@ -50,6 +50,7 @@ services:
       - SLSKD_STALL_SECONDS=15 # try the next person when nothing arrives for this long
       - SLSKD_TIMEOUT_SECONDS=180 # give up on a song after this long
       - SLSKD_DOWNLOADS_AT_ONCE=3
+      - SLSKD_MIN_FREE_MEGABYTES=1000 # download nothing when a disk would have less space left
 
       # Wait test: songs that start late on purpose
       - WAIT_TEST=true # set to false when you are done
@@ -58,4 +59,4 @@ services:
       - WAIT_TEST_RESET_SECONDS=30 # how long until a played song starts late again
 
 volumes:
-  songs:
+  songs: # used when SONGS_FOLDER is empty

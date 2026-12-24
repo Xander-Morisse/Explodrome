@@ -96,6 +96,7 @@ def make_proxy(navidrome):
             "navidrome_url": navidrome,
             "wait_test_seconds": "1,2",
             "musicbrainz": "off",
+            "slskd_min_free_megabytes": 0,
         } | settings
         url, server = serve(create_app(Settings(**settings)))
         servers.append(server)
