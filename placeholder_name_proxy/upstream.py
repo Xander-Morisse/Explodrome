@@ -41,23 +41,33 @@ class Upstream:
 
     async def report_connection(self) -> None:
         """Log whether Navidrome can be reached, and keep trying until it can."""
-        reported = False
-        while True:
-            try:
-                await self._client.get(self._url(b"/ping", b""), timeout=10)
-                log.info("Connected to Navidrome at %s", self._url_text)
-                return
-            except httpx.TransportError as error:
-                if not reported:
-                    log.error(
-                        "CANNOT REACH NAVIDROME at %s (%s). Check NAVIDROME_URL. If Navidrome "
-                        "runs in Docker, put both on one Docker network: see the README. "
-                        "Trying again every 10 seconds.",
-                        self._url_text,
-                        str(error) or type(error).__name__,
-                    )
-                    reported = True
+        reported = None
+        while (problem := await self._problem()) is not None:
+            if problem != reported:
+                log.error("%s Trying again every 10 seconds.", problem)
+                reported = problem
             await anyio.sleep(10)
+        log.info("Connected to Navidrome at %s", self._url_text)
+
+    async def _problem(self) -> str | None:
+        """What is wrong with the connection, or None when a music server answers."""
+        try:
+            answer = await self._client.get(self._url(b"/rest/ping.view", b"f=json"), timeout=10)
+        except httpx.TransportError as error:
+            return (
+                f"CANNOT REACH NAVIDROME at {self._url_text} ({error or type(error).__name__}). "
+                "Check NAVIDROME_URL. If Navidrome runs in Docker, put both on one Docker "
+                "network: see the README."
+            )
+        try:
+            # Without a login this is an error, but one that only a music server gives.
+            answer.json()["subsonic-response"]["status"]
+        except (ValueError, KeyError, TypeError):
+            return (
+                f"NOT A MUSIC SERVER: something else answers at {self._url_text} "
+                f"(HTTP {answer.status_code}). Point NAVIDROME_URL at Navidrome itself."
+            )
+        return None
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -68,11 +78,20 @@ class Upstream:
 
     def _build(self, request: Request, *, plain: bool = False) -> httpx.Request:
         dropped = HOP_BY_HOP | UNTRUSTED | _connection_tokens(request.headers.get("connection", ""))
+        dropped = dropped | {"host"}
         if plain:
             dropped = dropped | {"accept-encoding"}
         headers = [(k, v) for k, v in request.headers.raw if k.decode("latin-1") not in dropped]
         if plain:
             headers.append((b"accept-encoding", b"identity"))
+        # A reverse proxy in front of Navidrome needs its own host name to find it. Navidrome uses
+        # the forwarded values to make links that work for the player.
+        for name, value in (
+            ("x-forwarded-host", request.headers.get("host", "")),
+            ("x-forwarded-proto", request.url.scheme),
+        ):
+            if value and name not in request.headers:
+                headers.append((name.encode(), value.encode("latin-1")))
         has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
         raw_path = request.scope.get("raw_path") or request.url.path.encode()
         return self._client.build_request(

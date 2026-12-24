@@ -37,6 +37,8 @@ async def _navidrome(request: Request) -> Response:
     form = dict(parse_qsl((await request.body()).decode())) if request.method == "POST" else {}
     params = dict(request.query_params) | form
     ok = params.get("t") == "token"
+    if request.url.path.startswith("/other-server/"):
+        return Response("404 page not found", status_code=404)
     if request.url.path.startswith("/rest/ping"):
         return JSONResponse({"subsonic-response": {"status": "ok" if ok else "failed"}})
     if request.url.path.startswith("/rest/search3"):
@@ -92,7 +94,7 @@ def proxy(make_proxy):
     return make_proxy(wait_test=True, wait_test_reset_seconds=0)
 
 
-def test_forwards_requests_unchanged(proxy):
+def test_forwards_requests_unchanged(proxy, navidrome):
     answer = proxy.put(
         "/api/a%2Fb%20c?x=1&x=2&q=%C3%A9", content=b"hello", headers={"remote-user": "admin"}
     )
@@ -101,7 +103,9 @@ def test_forwards_requests_unchanged(proxy):
     assert answer.headers["x-from"] == "navidrome"
     assert (seen["method"], seen["path"]) == ("PUT", "/api/a%2Fb%20c")
     assert (seen["query"], seen["body"]) == ("x=1&x=2&q=%C3%A9", "hello")
-    assert seen["headers"]["host"] == proxy.base_url.netloc.decode()
+    assert seen["headers"]["host"] == navidrome.removeprefix("http://")
+    assert seen["headers"]["x-forwarded-host"] == proxy.base_url.netloc.decode()
+    assert seen["headers"]["x-forwarded-proto"] == "http"
     assert "remote-user" not in seen["headers"]
 
 
@@ -109,7 +113,11 @@ def test_adds_no_headers_of_its_own(proxy):
     connection = http.client.HTTPConnection(proxy.base_url.host, proxy.base_url.port)
     connection.putrequest("GET", "/x", skip_accept_encoding=True)
     connection.endheaders()
-    assert set(json.loads(connection.getresponse().read())["headers"]) == {"host"}
+    assert set(json.loads(connection.getresponse().read())["headers"]) == {
+        "host",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+    }
 
 
 def test_form_post_still_reaches_navidrome(proxy):
@@ -195,6 +203,14 @@ def test_reports_the_connection_at_startup(make_proxy, navidrome, caplog):
         make_proxy()
         time.sleep(0.3)
     assert f"Connected to Navidrome at {navidrome}" in caplog.text
+
+
+def test_notices_that_another_server_answers(make_proxy, navidrome, caplog):
+    with caplog.at_level("INFO"):
+        make_proxy(navidrome_url=f"{navidrome}/other-server")
+        time.sleep(0.3)
+    assert "NOT A MUSIC SERVER" in caplog.text and "HTTP 404" in caplog.text
+    assert "Connected to" not in caplog.text
 
 
 def test_rejects_wrong_settings():

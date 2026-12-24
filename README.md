@@ -48,6 +48,8 @@ Navidrome's login page. If not:
   ```
 
   Set `NAVIDROME_URL` to `http://<navidrome container>:4533`.
+- **The page says "404 page not found", or the log says `NOT A MUSIC SERVER`.** Another server,
+  such as Traefik, answers at `NAVIDROME_URL`. Use the address and port of Navidrome itself.
 - **The browser cannot connect or keeps loading.** Run `docker compose ps`. If the proxy is
   running, the server's firewall probably blocks port 4544.
 
