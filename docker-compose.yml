@@ -14,6 +14,17 @@ services:
       - CONNECT_TIMEOUT_SECONDS=10
       - LOG_LEVEL=INFO # DEBUG, INFO, WARNING or ERROR
 
+      # MusicBrainz: music that is not in your library
+      - MUSICBRAINZ=fallback # fallback: only when the library has no match. Or: always, off
+      - MUSICBRAINZ_CONTACT= # your e-mail or website, sent to MusicBrainz because it asks for it
+      - MUSICBRAINZ_SONGS=20 # most songs to show, 0 for none
+      - MUSICBRAINZ_ALBUMS=10
+      - MUSICBRAINZ_ARTISTS=5
+      - MUSICBRAINZ_ALBUM_TYPES=album,ep,single
+      - MUSICBRAINZ_MIN_LETTERS=2 # shorter searches only look in your library
+      - MUSICBRAINZ_TIMEOUT_SECONDS=10
+      - MUSICBRAINZ_CACHE_HOURS=24
+
       # Wait test: songs that start late on purpose
       - WAIT_TEST=true # set to false when you are done
       - WAIT_TEST_QUERY=wait test # what to search for in your player

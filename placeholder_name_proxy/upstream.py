@@ -1,7 +1,6 @@
 """Forwards requests to Navidrome without changing them."""
 
 import logging
-from urllib.parse import parse_qsl
 
 import anyio
 import httpx
@@ -142,15 +141,6 @@ class Upstream:
             return answer.json()["subsonic-response"]["status"] == "ok"
         except (httpx.TransportError, ValueError, KeyError, TypeError):
             return False
-
-
-async def subsonic_params(request: Request) -> dict[str, str]:
-    """Parameters from the URL and, for a form POST, from the body."""
-    params = dict(request.query_params)
-    if request.headers.get("content-type", "").startswith("application/x-www-form-urlencoded"):
-        body = (await request.body()).decode("utf-8", "replace")
-        params |= dict(parse_qsl(body, keep_blank_values=True))
-    return params
 
 
 def edited(answer: httpx.Response, body: bytes) -> Response:

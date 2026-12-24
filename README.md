@@ -4,8 +4,9 @@ A proxy between an OpenSubsonic player, such as Resonus, and Navidrome. The goal
 songs you don't own, download them through slskd when you play them, and delete them later
 unless you like them or add them to a playlist.
 
-**Current state: step 1.** The proxy passes everything through to Navidrome and has a wait
-test. It does not search MusicBrainz, use slskd or delete anything yet.
+**Current state: step 2.** The proxy passes everything through to Navidrome. When a search
+finds nothing in your library, it shows songs, albums and artists from MusicBrainz. They can't
+be played yet, because slskd is not connected.
 
 ## Start it
 
@@ -52,6 +53,15 @@ Navidrome's login page. If not:
   such as Traefik, answers at `NAVIDROME_URL`. Use the address and port of Navidrome itself.
 - **The browser cannot connect or keeps loading.** Run `docker compose ps`. If the proxy is
   running, the server's firewall probably blocks port 4544.
+
+## MusicBrainz
+
+All settings are in `docker-compose.yml`. Please fill in `MUSICBRAINZ_CONTACT` with an e-mail
+address or website: MusicBrainz asks for a way to reach whoever runs a program that uses it. It
+is sent to MusicBrainz with every request, so leave it empty if you don't want that.
+
+MusicBrainz allows one request per second. A search needs up to three, so the first results take
+a few seconds. The same search is instant after that.
 
 ## Run the wait test
 

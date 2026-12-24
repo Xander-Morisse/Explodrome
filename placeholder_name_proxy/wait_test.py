@@ -7,17 +7,19 @@ Three ways of making the player wait are compared:
 * trickle: a little ID3 tag padding is sent every second until the song is ready
 """
 
-import json
 import logging
 import re
 import time
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from importlib.resources import files
 
 import anyio
+import httpx
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
+
+from . import subsonic
+from .upstream import Upstream, edited
 
 log = logging.getLogger("placeholder_name.wait_test")
 
@@ -25,7 +27,6 @@ TONE = files("placeholder_name_proxy").joinpath("tone.mp3").read_bytes()
 TONE_SECONDS = 10
 PADDING_PER_SECOND = 1024
 MODES = ("silent", "headers", "trickle")
-NAMESPACE = "http://subsonic.org/restapi"
 _ID = re.compile(r"placeholder-name-wait-(silent|headers|trickle)-(\d{1,3})")
 _RANGE = re.compile(r"bytes=(\d*)-(\d*)")
 
@@ -39,7 +40,8 @@ class Run:
 
 
 class WaitTest:
-    def __init__(self, waits: list[int], query: str, reset_seconds: float):
+    def __init__(self, upstream: Upstream, waits: list[int], query: str, reset_seconds: float):
+        self._upstream = upstream
         self._waits = waits
         self._query = _normal(query)
         self._reset = reset_seconds
@@ -76,28 +78,30 @@ class WaitTest:
             "mediaType": "song",
         }
 
-    def add_to_search(self, body: bytes, fmt: str) -> bytes | None:
-        """Navidrome's search answer plus the test songs, or None to leave it alone."""
-        if fmt == "json":
-            data = json.loads(body)
-            root = data["subsonic-response"]
-            if root.get("status") != "ok":
-                return None
-            result = root.setdefault("searchResult3", {})
-            result["song"] = [*result.get("song", []), *self.songs()]
-            return json.dumps(data).encode()
-        if fmt == "xml":
-            ET.register_namespace("", NAMESPACE)
-            root = ET.fromstring(body)
-            if root.get("status") != "ok":
-                return None
-            result = root.find(f"{{{NAMESPACE}}}searchResult3")
-            if result is None:
-                result = ET.SubElement(root, f"{{{NAMESPACE}}}searchResult3")
-            for song in self.songs():
-                ET.SubElement(result, f"{{{NAMESPACE}}}song", xml_attributes(song))
-            return ET.tostring(root, encoding="utf-8", xml_declaration=True)
-        return None
+    async def answer(self, request: Request, endpoint: str) -> Response | None:
+        """The answer for a test song or the test search, or None for anything else."""
+        params = dict(await subsonic.read_params(request))
+        fmt = params.get("f", "xml")
+        if endpoint == "search3" and self.matches(params.get("query", "")):
+            answer = await self._upstream.fetch(request)
+            if not isinstance(answer, httpx.Response):
+                return answer
+            found = subsonic.SearchAnswer(answer.content, fmt, "3")
+            if not found.ok:
+                return edited(answer, answer.content)
+            found.add("song", self.songs())
+            return edited(answer, found.body())
+
+        song_id = params.get("id", "")
+        if endpoint not in {"stream", "download", "getSong", "scrobble"} or not self.owns(song_id):
+            return None
+        if not await self._upstream.login_ok(params):
+            return subsonic.failed(fmt, 40, "Wrong username or password")
+        if endpoint in {"stream", "download"}:
+            return await self.stream(request, song_id)
+        if endpoint == "getSong":
+            return subsonic.ok(fmt, song=self.song(song_id))
+        return subsonic.ok(fmt)  # scrobble: nothing to record for a test song
 
     async def stream(self, request: Request, song_id: str) -> Response:
         mode, wait = self._parse(song_id)
@@ -189,10 +193,6 @@ def _ranged(header: str | None) -> Response:
         return Response(status_code=416, headers=headers | {"content-range": f"bytes */{size}"})
     headers["content-range"] = f"bytes {start}-{end}/{size}"
     return Response(TONE[start : end + 1], 206, headers=headers, media_type="audio/mpeg")
-
-
-def xml_attributes(song: dict) -> dict[str, str]:
-    return {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in song.items()}
 
 
 def _normal(query: str) -> str:
