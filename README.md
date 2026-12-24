@@ -11,7 +11,7 @@ deleted some days after you last played it. Keeping it with a like or a playlist
 ## Start it
 
 1. Copy this folder to the server that runs Navidrome and slskd. Keep it in a folder of its own.
-2. Run `cp .env.example .env` and fill in `.env`: the addresses, slskd's API key and slskd's
+2. Run `cp .env.example .env` and fill in `.env`: the addresses, slskd's network, API key and
    download folder. All other settings are in `docker-compose.yml`.
 3. Run `docker compose up -d --build`.
 4. Run `docker compose logs proxy`. It should say "Connected to Navidrome" and "Connected to
@@ -35,23 +35,9 @@ Navidrome's login page. If not:
 
 - **The page says the proxy cannot reach Navidrome.** Navidrome's port is not reachable from
   the container. Find Navidrome's network with
-  `docker inspect <navidrome container> --format '{{json .NetworkSettings.Networks}}'`, then
-  put the proxy on it by adding this to `docker-compose.yml`:
-
-  ```yaml
-  services:
-    proxy:
-      # ...keep what is already here
-      networks:
-        - navidrome
-
-  networks:
-    navidrome:
-      external: true
-      name: <network name>
-  ```
-
-  Set `NAVIDROME_URL` in `.env` to `http://<navidrome container>:4533`.
+  `docker inspect <navidrome container> --format '{{json .NetworkSettings.Networks}}'`. In
+  `.env`, set `DOCKER_NETWORK` to its name and `NAVIDROME_URL` to
+  `http://<navidrome container>:4533`.
 - **The page says "404 page not found", or the log says `NOT A MUSIC SERVER`.** Another server,
   such as Traefik, answers at `NAVIDROME_URL`. Use the address and port of Navidrome itself.
 - **The browser cannot connect or keeps loading.** Run `docker compose ps`. If the proxy is
@@ -69,6 +55,11 @@ The proxy then keeps trying until `MUSICBRAINZ_TIMEOUT_SECONDS` and shows what i
 
 ## slskd
 
+**Address.** The proxy joins slskd's Docker network, so slskd's port 5030 does not have to be open
+on the server. Set `DOCKER_NETWORK` in `.env` to the name of that network, and `SLSKD_URL` to
+`http://<slskd container>:5030`. This changes nothing about slskd or its network. If slskd does
+not run in Docker, leave `DOCKER_NETWORK` empty and use `http://host.docker.internal:5030`.
+
 **API key.** Add one to `slskd.yml`, and put the same key in `.env`. slskd has to restart if it
 does not pick up the change by itself.
 
@@ -84,8 +75,8 @@ web:
 
 **Download folder.** `SLSKD_DOWNLOADS` is the folder on the server, not the path inside slskd's
 container. The proxy copies each song out of it and then removes slskd's copy. It never removes
-files that were there before. If the log says that it can't delete there, find the folder's owner
-with `ls -ln` and add `user: "<user>:<group>"` below `restart:` in `docker-compose.yml`.
+files that were there before. If the log says that it can't read or
+delete there, set `PROXY_USER` in `.env` to the folder's owner, as shown by `ls -ldn <folder>`.
 
 **The first play takes a while**, sometimes more than a minute. The proxy searches Soulseek, picks a
 file with the right name and length, and downloads all of it before the music starts. You can skip

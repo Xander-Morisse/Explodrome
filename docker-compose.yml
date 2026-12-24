@@ -6,8 +6,10 @@ services:
   proxy:
     build: .
     restart: unless-stopped
+    user: ${PROXY_USER:-1000:1000}
     ports:
       - 4544:4544 # change the left number to use another port
+    network_mode: ${DOCKER_NETWORK:-bridge} # an existing network, for example the one of slskd
     extra_hosts:
       - host.docker.internal:host-gateway # lets the proxy reach the server it runs on
     volumes:
